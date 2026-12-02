@@ -11,7 +11,7 @@ GENERATION_TASK_TYPE = "report_gen"
 def generation_task_payload(task):
     meta = task.meta or {}
     processed = (task.success_count or 0) + (task.invalid_count or 0) + (task.error_count or 0)
-    return {
+    payload = {
         "id": task.id, "status": task.status, "report_type": meta.get("report_type"),
         "period_start": meta.get("period_start"), "period_end": meta.get("period_end"),
         "overwrite": bool(meta.get("overwrite")), "total_count": task.total_count or 0,
@@ -21,6 +21,9 @@ def generation_task_payload(task):
         "started_at": task.started_at.isoformat() if task.started_at else None,
         "finished_at": task.finished_at.isoformat() if task.finished_at else None,
     }
+    if "refresh_report_id" in meta:
+        payload.update(refresh_report_id=meta["refresh_report_id"], student_name=meta.get("student_name"))
+    return payload
 
 
 def _finish_batch(task, meta):

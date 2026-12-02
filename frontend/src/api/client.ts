@@ -318,6 +318,7 @@ export const reportApi = {
     client.get<any>(`/v1/reports/${scopeType}/${scopeId}/latest`, { params }),
   get: (id: number) => client.get<any>(`/v1/reports/${id}`),
   push: (id: number) => client.post<any>(`/v1/reports/${id}/push`),
+  refreshWeekly: (id: number) => client.post<{ data: ReportGenerationTask }>(`/v1/reports/${id}/refresh`),
   generate: (type: string, period_start: string, period_end: string, overwrite: boolean) =>
     client.post<{ data: ReportGenerationTask }>('/v1/reports/generate', { type, period_start, period_end, overwrite }),
   generationTasks: () => client.get<{ data: ReportGenerationTask[] }>('/v1/reports/generation-tasks', { headers: { 'X-Silent-Error': '1' } }),

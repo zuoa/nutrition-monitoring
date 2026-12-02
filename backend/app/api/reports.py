@@ -339,6 +339,48 @@ def push_report(report_id):
     return api_ok({"message": "推送任务已提交"})
 
 
+@bp.route("/<int:report_id>/refresh", methods=["POST"])
+@role_required("admin")
+def refresh_student_weekly_report(report_id):
+    from app.services.report_generation import GENERATION_TASK_TYPE, fail_generation_task, generation_task_payload
+    from app.tasks.reports import refresh_personal_weekly_report
+
+    # Serialize submissions for the same report until the task is recorded.
+    report = Report.query.filter_by(id=report_id).with_for_update().first()
+    if report is None:
+        return api_error("报告不存在", 404)
+    if report.report_type.value != "personal_weekly":
+        return api_error("仅支持刷新学生个人周报")
+    student = db.session.get(Student, int(report.target_id)) if report.target_id.isdecimal() else None
+    if student is None:
+        return api_error("学生不存在", 404)
+
+    existing = TaskLog.query.filter(
+        TaskLog.task_type == GENERATION_TASK_TYPE,
+        TaskLog.status.in_(("pending", "running")),
+        TaskLog.meta["refresh_report_id"].as_integer() == report_id,
+    ).first()
+    if existing is not None:
+        return api_ok(generation_task_payload(existing))
+
+    task = TaskLog(task_type=GENERATION_TASK_TYPE, task_date=report.period_start, status="pending", total_count=1, meta={
+        "report_type": report.report_type.value,
+        "period_start": report.period_start.isoformat(), "period_end": report.period_end.isoformat(),
+        "overwrite": True, "requested_by": request.current_user.id,
+        "refresh_report_id": report_id, "student_name": student.name,
+    })
+    db.session.add(task)
+    db.session.commit()
+    task_id = task.id
+    try:
+        refresh_personal_weekly_report.delay(task_id)
+    except Exception:
+        logger.exception("Failed to enqueue weekly report refresh %s", task_id)
+        fail_generation_task(task_id, "周报刷新任务提交失败，请重试")
+        return api_error("周报刷新任务提交失败，请重试", 503)
+    return api_ok(generation_task_payload(task))
+
+
 @bp.route("/generate", methods=["POST"])
 @role_required("admin")
 def generate_reports():

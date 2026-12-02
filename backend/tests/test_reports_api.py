@@ -692,6 +692,86 @@ class ReportsApiTests(unittest.TestCase):
             generate_all_reports.run(meta["report_type"], meta["period_start"], meta["period_end"], overwrite=meta["overwrite"], task_log_id=batch.id)
         return [call.args for call in enqueue.call_args_list]
 
+    def test_refresh_updates_the_selected_student_weekly_report_in_place(self):
+        from app.tasks.reports import refresh_personal_weekly_report
+
+        original = self._personal_report()
+        original.created_at = datetime(2026, 7, 10, tzinfo=timezone.utc)
+        newer = self._personal_report()
+        newer.period_start, newer.period_end = date(2026, 7, 13), date(2026, 7, 17)
+        other_student = Student(student_no="S002", name="其他学生", class_id=self.class_.id)
+        db.session.add(other_student)
+        db.session.commit()
+        other = self._personal_report(other_student)
+        other_reports_before = [report.to_dict(include_content=True) for report in (newer, other)]
+        self.student.name = "已更新的学生姓名"
+        db.session.commit()
+
+        path = f"/api/v1/reports/{original.id}/refresh"
+        headers = self._headers(self.admin)
+        with patch.object(refresh_personal_weekly_report, "delay") as enqueue:
+            response = self.client.post(path, headers=headers)
+            repeated = self.client.post(path, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        task = response.get_json()["data"]
+        self.assertEqual(repeated.get_json()["data"]["id"], task["id"])
+        enqueue.assert_called_once_with(task["id"])
+        self.assertEqual(task["refresh_report_id"], original.id)
+        self.assertEqual(task["student_name"], self.student.name)
+        self.assertEqual((task["period_start"], task["period_end"], task["status"]), ("2026-07-06", "2026-07-10", "pending"))
+
+        with patch("app.tasks.reports.push_report_task.delay") as push:
+            refresh_personal_weekly_report.run(task["id"])
+            refreshed_at = original.created_at
+            refresh_personal_weekly_report.run(task["id"])
+        push.assert_not_called()
+        self.assertEqual(original.created_at, refreshed_at)
+        self.assertGreater(original.created_at.date(), date(2026, 7, 10))
+        self.assertEqual(Report.query.count(), 3)
+        self.assertEqual([report.to_dict(include_content=True) for report in (newer, other)], other_reports_before)
+
+        progress = self.client.get("/api/v1/reports/generation-tasks", headers=headers).get_json()["data"][0]
+        self.assertEqual((progress["status"], progress["processed_count"], progress["success_count"]), ("success", 1, 1))
+        response = self.client.get(f"/api/v1/reports/student/{self.student.id}/latest?period=2026-W28", headers=headers)
+        preview = response.get_json()["data"]
+        self.assertEqual(preview["id"], original.id)
+        self.assertEqual(preview["content"]["student_name"], self.student.name)
+
+    def test_refresh_requires_admin_and_an_existing_personal_weekly_report(self):
+        from app.tasks.reports import refresh_personal_weekly_report
+
+        report = self._personal_report()
+        path = f"/api/v1/reports/{report.id}/refresh"
+        headers = self._headers(self.admin)
+        with patch.object(refresh_personal_weekly_report, "delay") as enqueue:
+            self.assertEqual(self.client.post(path).status_code, 401)
+            self.assertEqual(self.client.post(path, headers=self._headers(self.teacher)).status_code, 403)
+            self.assertEqual(self.client.post(f"/api/v1/reports/{report.id + 1}/refresh", headers=headers).status_code, 404)
+            report.report_type = ReportTypeEnum.personal_monthly
+            db.session.commit()
+            self.assertEqual(self.client.post(path, headers=headers).status_code, 400)
+        enqueue.assert_not_called()
+
+    def test_failed_weekly_report_refresh_preserves_the_report_and_can_be_retried(self):
+        from app.tasks.reports import refresh_personal_weekly_report
+
+        report = self._personal_report()
+        before = report.to_dict(include_content=True)
+        path = f"/api/v1/reports/{report.id}/refresh"
+        headers = self._headers(self.admin)
+        with patch.object(refresh_personal_weekly_report, "delay", side_effect=RuntimeError("broker unavailable")):
+            self.assertEqual(self.client.post(path, headers=headers).status_code, 503)
+        with patch.object(refresh_personal_weekly_report, "delay"):
+            task_id = self.client.post(path, headers=headers).get_json()["data"]["id"]
+        with patch("app.services.nutrition_service.NutritionService.generate_personal_report", side_effect=RuntimeError("数据暂不可用")):
+            refresh_personal_weekly_report.run(task_id)
+        task = db.session.get(TaskLog, task_id)
+        self.assertEqual((task.status, task.error_message), ("failed", "数据暂不可用"))
+        self.assertEqual(report.to_dict(include_content=True), before)
+        with patch.object(refresh_personal_weekly_report, "delay"):
+            retry_id = self.client.post(path, headers=headers).get_json()["data"]["id"]
+        self.assertNotEqual(retry_id, task_id)
+
     def test_overwrite_progress_counts_completed_reports_and_deduplicates_callbacks(self):
         from app.tasks.reports import _generate_batch_report
         from app.services.report_generation import generation_task_payload, record_generation_result

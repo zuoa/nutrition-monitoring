@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import * as Dialog from '@radix-ui/react-dialog'
+import { isAxiosError } from 'axios'
 import {
   ArrowRight, Building2, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, FileBarChart2,
   GraduationCap, Loader2, Network, PackageOpen, RefreshCw, Search, Send, UserRound, Users, X,
@@ -88,6 +89,8 @@ export default function ReportsPage() {
   const [reportLoading, setReportLoading] = useState(false)
   const [reportError, setReportError] = useState(false)
   const [pushing, setPushing] = useState(false)
+  const [submittingRefresh, setSubmittingRefresh] = useState(false)
+  const [refreshingReportIds, setRefreshingReportIds] = useState(() => new Set<number>())
   const [refresh, setRefresh] = useState(0)
   const [submittedTaskId, setSubmittedTaskId] = useState<number | null>(null)
   const [mobileSelectorOpen, setMobileSelectorOpen] = useState(true)
@@ -95,6 +98,9 @@ export default function ReportsPage() {
   const refreshReports = useCallback(() => {
     clearReportCache()
     setRefresh(value => value + 1)
+  }, [])
+  const updateActiveRefreshes = useCallback((ids: number[]) => {
+    setRefreshingReportIds(current => ids.length === current.size && ids.every(id => current.has(id)) ? current : new Set(ids))
   }, [])
 
   const availableScopes = useMemo<ReportScope[]>(() => {
@@ -199,6 +205,8 @@ export default function ReportsPage() {
 
   const report = cachedReport !== undefined ? cachedReport : reportResult?.key === selectionKey ? reportResult.data : null
   const loading = !!selectionKey && cachedReport === undefined && (reportLoading || reportResult?.key !== selectionKey)
+  const canRefreshWeekly = activeScope === 'personal' && report?.report_type === 'personal_weekly' && hasRole('admin')
+  const refreshingWeekly = report !== null && refreshingReportIds.has(report.id)
   const personalContent = activeScope === 'personal' ? report?.content as PersonalReportContent | null : null
   const groupContent = activeScope !== 'personal' ? report?.content as GroupReportContent | null : null
   const visibleStudents = staff ? students : students.filter(student => `${student.name} ${student.student_no}`.toLowerCase().includes(studentSearch.trim().toLowerCase()))
@@ -235,6 +243,23 @@ export default function ReportsPage() {
       if (selectionRef.current === key) refreshReports()
     } catch { /* The API client displays the error. */ } finally { setPushing(false) }
   }
+  const refreshWeeklyReport = async () => {
+    if (!report || !canRefreshWeekly || submittingRefresh || refreshingWeekly) return
+    setSubmittingRefresh(true)
+    try {
+      const { data: { data: task } } = await reportApi.refreshWeekly(report.id)
+      setRefreshingReportIds(current => new Set(current).add(report.id))
+      setSubmittedTaskId(task.id)
+      toast.success('周报刷新任务已提交')
+    } catch (error) {
+      if (isAxiosError<{ message?: string }>(error) && error.response?.status === 404) {
+        toast.error(error.response.data?.message || '周报不存在')
+        refreshReports()
+      }
+    } finally {
+      setSubmittingRefresh(false)
+    }
+  }
 
   return <div className="mx-auto max-w-[1800px] p-4 sm:p-6">
     <header className="mb-6 flex flex-col justify-between gap-4 xl:flex-row xl:items-center">
@@ -266,7 +291,7 @@ export default function ReportsPage() {
       </div>
     </header>
 
-    {hasRole('admin') ? <ReportGenerationTasks submittedTaskId={submittedTaskId} onFinished={refreshReports} /> : null}
+    {hasRole('admin') ? <ReportGenerationTasks submittedTaskId={submittedTaskId} onFinished={refreshReports} onActiveRefreshesChange={updateActiveRefreshes} /> : null}
 
     <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:grid-cols-[288px_minmax(0,1fr)]">
       <aside className="overflow-hidden rounded-xl border border-border bg-card lg:sticky lg:top-4 lg:h-[calc(100dvh-12rem)] lg:min-h-[28rem]" aria-label="报告对象选择">
@@ -350,6 +375,10 @@ export default function ReportsPage() {
             {report && !loading && (personalContent || groupContent) ? <div className="flex shrink-0 flex-wrap items-center gap-2">
               {activeScope === 'personal' ? <div className="flex rounded-lg bg-secondary p-1" role="group" aria-label="报告版本">{(['detailed', 'brief'] as const).map(format => <button key={format} type="button" aria-pressed={reportFormat === format} onClick={() => setReportFormat(format)} className={cn('min-h-8 rounded-md px-3 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary', reportFormat === format ? 'bg-card font-medium text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground')}>{format === 'brief' ? '简要报告' : '详细报告'}</button>)}</div> : null}
               <ReportDownload key={`${report.id}:${reportFormat}`} report={report} format={reportFormat} name={personalContent?.student_name || groupContent?.scope_name || currentTitle || '报告'} />
+              {canRefreshWeekly ? <button type="button" onClick={() => void refreshWeeklyReport()} disabled={submittingRefresh || refreshingWeekly} className={actionClass}>
+                <RefreshCw className={cn('h-3.5 w-3.5', (submittingRefresh || refreshingWeekly) && 'animate-spin')} />
+                {submittingRefresh || refreshingWeekly ? '正在刷新周报…' : '刷新周报'}
+              </button> : null}
               {activeScope === 'personal' && hasRole('admin') ? <button type="button" onClick={() => void pushReport()} disabled={pushing} className={actionClass}>{pushing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}{pushing ? '正在推送…' : '推送报告'}</button> : null}
             </div> : null}
           </div>

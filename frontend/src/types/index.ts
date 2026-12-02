@@ -515,6 +515,8 @@ export interface ReportExportPeriod {
 
 export interface ReportGenerationTask extends ReportExportPeriod {
   id: number
+  refresh_report_id?: number
+  student_name?: string
   status: 'pending' | 'running' | 'success' | 'partial' | 'failed'
   report_type: string
   overwrite: boolean

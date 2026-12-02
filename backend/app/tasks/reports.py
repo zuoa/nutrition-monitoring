@@ -277,31 +277,54 @@ def _save_report(report: Report | None, report_type: str, target_id: int,
     report.push_status = "pending"
     report.pushed_at = None
     report.push_retry_count = 0
-    db.session.commit()
     return report
+
+
+def _prepare_personal_report(report, report_type, student_id, period_start, period_end):
+    from app.services.nutrition_service import NutritionService
+
+    content = NutritionService().generate_personal_report(student_id, period_start, period_end)
+    if not content:
+        raise ValueError("学生不存在，无法生成个人报告")
+    return _save_report(report, report_type, student_id, period_start, period_end, content, _summarize_personal(content))
 
 
 @celery.task(name="app.tasks.reports.generate_personal_report")
 def _generate_personal_report(
     student_id: int, period_start_str: str, period_end_str: str, report_type_str: str = "personal_weekly", overwrite: bool = False
 ):
-    from app.services.nutrition_service import NutritionService
-    svc = NutritionService()
     period_start, period_end = generation_period(report_type_str, period_start_str, period_end_str)
     report = _existing_report(report_type_str, student_id, period_start, period_end)
     if report is not None and not overwrite:
         return report.id
 
-    content = svc.generate_personal_report(student_id, period_start, period_end)
+    report = _prepare_personal_report(report, report_type_str, student_id, period_start, period_end)
+    db.session.commit()
 
-    report = _save_report(
-        report, report_type_str, student_id, period_start, period_end,
-        content, _summarize_personal(content),
-    )
-
-    # Push
     push_report_task.delay(report.id)
     return report.id
+
+
+@celery.task(name="app.tasks.reports.refresh_personal_weekly_report")
+def refresh_personal_weekly_report(task_log_id: int):
+    from app.services.report_generation import GENERATION_TASK_TYPE, record_generation_result
+
+    # Keep the report update and task completion in the same transaction.
+    pending = TaskLog.query.filter_by(id=task_log_id, task_type=GENERATION_TASK_TYPE, status="pending").with_for_update()
+    task = pending.first()
+    if task is None or not (report_id := (task.meta or {}).get("refresh_report_id")):
+        return
+    try:
+        report = db.session.get(Report, report_id)
+        if report is None or report.report_type != ReportTypeEnum.personal_weekly:
+            raise ValueError("学生个人周报不存在")
+        _prepare_personal_report(report, report.report_type.value, int(report.target_id), report.period_start, report.period_end)
+        record_generation_result(task_log_id, "0", "success", dispatch_complete=True)
+    except Exception as exc:
+        logger.exception("Failed to refresh weekly report %s", report_id)
+        db.session.rollback()
+        if pending.first() is not None:
+            record_generation_result(task_log_id, "0", "failed", str(exc), dispatch_complete=True)
 
 
 @celery.task(name="app.tasks.reports.generate_class_report")
@@ -346,6 +369,7 @@ def _persist_group_report(
             f"数据覆盖率 {content.get('data_coverage_rate', 0)}%"
         ),
     )
+    db.session.commit()
     return report.id
 
 
