@@ -20,6 +20,14 @@ export type NutritionKey = typeof NUTRITION_FIELDS[number]['key']
 const REPORT_NUTRITION_KEYS: NutritionKey[] = ['calories', 'protein', 'fat', 'cholesterol', 'carbohydrate', 'fiber']
 export const REPORT_NUTRITION_FIELDS = NUTRITION_FIELDS.filter(field => REPORT_NUTRITION_KEYS.includes(field.key))
 
+export const ASSESSMENT_STATUSES = [
+  { key: 'low', label: '偏低' },
+  { key: 'slightly_low', label: '轻微偏低' },
+  { key: 'met', label: '达标' },
+  { key: 'slightly_high', label: '轻微偏高' },
+  { key: 'high', label: '偏高' },
+] as const
+
 export const REPORT_GAIN_KEYS = ['calories', 'protein', 'carbohydrate', 'fiber', 'fat', 'calcium'] as const
 export type ReportGainKey = typeof REPORT_GAIN_KEYS[number]
 export type ReportNutrientGains = Record<ReportGainKey, string>

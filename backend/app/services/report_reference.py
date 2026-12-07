@@ -1,6 +1,11 @@
 """Versioned, source-checked context; never an individual diagnostic threshold."""
 
 REPORT_VERSION = 2
+DRI_TABLE_8 = {
+    "id": "dri-2023-table-8", "title": "中国15–17岁青少年膳食营养素参考摄入量（表8）", "kind": "学会科学参考资料",
+    "publisher": "中国营养学会", "version": "2023", "use": "杭四中方案的钙参考线、蛋白质 EAR/RNI 比例和碳水化合物参考线",
+    "url": "https://www.cnsoc.org/drpostand/",
+}
 REFERENCES = [
     {"id": "five-health-2026", "title": "儿童青少年“五健”促进行动计划（2026—2030年）", "kind": "国家政策",
      "publisher": "国家卫生健康委等13部门", "version": "2026—2030年", "use": "健康教育与家校协同",
@@ -53,11 +58,12 @@ GENERAL_SUGGESTIONS = [
 LIMITATION = "营养供给为基于在校膳食记录的估算值，不代表全天实际摄入；参考对照仅供膳食安排参考。"
 
 
-def reference_snapshot(config=None):
+def reference_snapshot(config=None, *, includes_senior=False):
     from copy import deepcopy
     from app.services.report_assessment_ranges import get_report_assessment_ranges
     from app.services.report_assessment_scoring import SCORING_SNAPSHOT_KEY, get_report_assessment_scoring
-    return {"report_version": REPORT_VERSION, "references": deepcopy(REFERENCES),
+    references = [DRI_TABLE_8 if includes_senior and ref["id"] == "dri-2023" else ref for ref in REFERENCES]
+    return {"report_version": REPORT_VERSION, "references": deepcopy(references),
             "reference_table": deepcopy(REFERENCE_TABLE), "reference_checked_at": "2026-10-18",
             "missing_gender_reference": "age_group_minimum",
             "report_assessment_ranges": get_report_assessment_ranges(config or {}),

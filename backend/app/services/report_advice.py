@@ -7,6 +7,8 @@ from pathlib import Path
 import random
 import re
 
+from app.services.report_senior_nutrition import SENIOR_REFERENCE_KEY
+
 CATALOG = json.loads(Path(__file__).with_name("report_advice_catalog.json").read_text(encoding="utf-8"))
 RULES = {rule["id"]: rule for rule in CATALOG}
 NUTRIENTS = ("protein", "fat", "calories", "carbohydrate", "fiber")
@@ -177,15 +179,28 @@ def _group_context(content, scope):
     return summary.get("core") or [], context, tokens, routines
 
 
-def _nutrient_context(fields, scope):
+def _nutrient_context(fields, scope, *, include_calcium=False):
     tones = {field["key"]: field["tone"] for field in fields
              if field["key"] in NUTRIENTS and field.get("tone") in ("ok", "low", "high")
              and (field["key"] != "fiber" or field["tone"] != "high" or field.get("upper") is not None)}
-    all_normal = len(tones) == len(NUTRIENTS) and all(tone == "ok" for tone in tones.values())
+    above_calcium_ul = False
+    if include_calcium:
+        calcium = next((field for field in fields if field["key"] == "calcium"), {})
+        counts = calcium.get("status_counts") or {}
+        tone = calcium.get("tone")
+        if counts.get("low") or counts.get("slightly_low"):
+            tone = "low"
+        elif tone == "unknown" and counts.get("met"):
+            tone = "ok"
+        if tone in ("ok", "low", "high"):
+            tones["calcium"] = tone
+        above_calcium_ul = bool(calcium.get("above_ul") or calcium.get("above_ul_count"))
+    assessed_normal = not above_calcium_ul and all(tone == "ok" for tone in tones.values())
+    all_normal = assessed_normal and all(key in tones for key in NUTRIENTS)
     state = None
     if not tones:
         state = "unavailable"
-    elif all_normal or (scope != "personal" and all(tone == "ok" for tone in tones.values())):
+    elif all_normal or (scope != "personal" and assessed_normal):
         state = "normal"
     return {"nutrients": tones, "nutrition_state": state, "all_nutrients_normal": all_normal}
 
@@ -221,7 +236,8 @@ def build_advice_snapshot(content, report_type, config, *, chooser=None):
         routines = set()
     else:
         fields, context, tokens, routines = _group_context(content, scope)
-    context.update(_nutrient_context(fields, scope))
+    include_calcium = SENIOR_REFERENCE_KEY in content if scope == "personal" else bool(content.get("senior_nutrition_model"))
+    context.update(_nutrient_context(fields, scope, include_calcium=include_calcium))
     chooser = chooser or random.choice
     monthly = report_type.endswith("_monthly")
     categories = {"diet": 2, "sports": 1, "coordination": 2, "family": 3}

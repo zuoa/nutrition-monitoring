@@ -16,6 +16,7 @@ from app.services.report_dining_features import period_dining_features
 from app.services.report_health import period_health_context, previous_report_period
 from app.services.report_group_analysis import build_group_analysis, group_fat_contributors
 from app.services.report_nutrient_gains import adjust_report_logs, get_report_nutrient_gains
+from app.services.report_senior_nutrition import SENIOR_REFERENCE_KEY, get_senior_weights, is_senior_profile, senior_reference
 from app.models.menu import resolve_meal_slot_for_datetime
 from app.services.runtime_config import get_effective_config
 from flask import current_app
@@ -228,10 +229,14 @@ class NutritionService:
         nutrition_records = [{"date": log.log_date.isoformat(), "slot": slot}
                              for log in recorded_days for slot in (log.nutrient_totals or {}).get("_meal_slots", [])]
 
+        profile = student_reference_profile(student, period_end)
+        uses_senior_model = is_senior_profile(profile)
+        health = period_health_context([(student_id, student_id, period_start, period_end)], cfg)[student_id]
         content = {
-            **reference_snapshot(cfg),
+            **reference_snapshot(cfg, includes_senior=uses_senior_model),
+            **health,
             "student_id": student_id,
-            "student_profile": student_reference_profile(student, period_end),
+            "student_profile": profile,
             "student_name": student.name,
             "class_name": (student.class_.name if student.class_ else student.class_name),
             "organization_name": _student_organization(student),
@@ -240,7 +245,7 @@ class NutritionService:
             "analysis_basis": "period_daily_average",
             "report_nutrient_gains": gains,
             "avg_nutrients": avg_nutrients,
-            "meal_projection": project_meals(projection_logs, period_start, period_end),
+            "meal_projection": project_meals(projection_logs, period_start, period_end, include_unrounded=uses_senior_model),
             "recommended_nutrients": {},
             "nutrient_sample_counts": nutrient_sample_counts,
             "alerts": [], "overall_score": None,
@@ -254,8 +259,14 @@ class NutritionService:
                          "recorded_days": attendance["recorded_days"], "nutrition_days": nutrition_days,
                          "historical_quality_days": sum((log.nutrient_totals or {}).get("_quality_version") not in (2, 3) for log in recorded_days)},
         }
+        if uses_senior_model:
+            content[SENIOR_REFERENCE_KEY] = senior_reference(
+                profile, health["sports"]["measurements"], weights=get_senior_weights(cfg),
+                grade_min_scores=content[SCORING_SNAPSHOT_KEY]["grade_min_scores"],
+            )
         content["nutrition_assessment"] = assess_personal_report(content)
-        content.update(period_health_context([(student_id, student_id, period_start, period_end)])[student_id])
+        if uses_senior_model:
+            content["overall_score"] = content["nutrition_assessment"]["score"]
         return content
 
     def generate_class_report(
@@ -312,11 +323,32 @@ class NutritionService:
         projection_logs_by_student = _group_projection_logs(completed_logs_by_student, period_start, period_end, gains)
         logs_by_student = {sid: adjust_report_logs(logs, gains) for sid, logs in logs_by_student.items()}
         completed_logs_by_student = {sid: adjust_report_logs(logs, gains) for sid, logs in completed_logs_by_student.items()}
+        profiles = {student.id: student_reference_profile(student, period_end) for student in students}
+        senior_ids = {sid for sid, profile in profiles.items() if is_senior_profile(profile)}
+        snapshot = reference_snapshot(cfg, includes_senior=bool(senior_ids))
+        health_requests = [(sid, sid, period_start, period_end) for sid in student_ids]
+        prev_start, prev_end, _ = previous_report_period(period_start, period_end)
+        if scope_type == "class":
+            health_requests.extend((("previous", sid), sid, prev_start, prev_end) for sid in senior_ids)
+        health = period_health_context(health_requests, cfg, include_sport_sources=scope_type in ("class", "grade"))
+        senior_weights = get_senior_weights(cfg)
+        grade_min_scores = snapshot[SCORING_SNAPSHOT_KEY]["grade_min_scores"]
+        senior_references = {
+            sid: senior_reference(profiles[sid], health[sid]["sports"]["measurements"],
+                                  weights=senior_weights, grade_min_scores=grade_min_scores)
+            for sid in senior_ids
+        }
+        previous_senior_references = {
+            sid: senior_reference(profiles[sid], health["previous", sid]["sports"]["measurements"],
+                                  weights=senior_weights, grade_min_scores=grade_min_scores)
+            for sid in senior_ids if ("previous", sid) in health
+        }
         student_averages = []
         for student in students:
             averages, counts = _completed_average_nutrients(logs_by_student[student.id], completed_logs_by_student[student.id])
             student_averages.append({"averages": averages, "counts": counts, "class_id": student.class_id,
-                                     "projection": project_meals(projection_logs_by_student[student.id], period_start, period_end)})
+                                     "projection": project_meals(projection_logs_by_student[student.id], period_start, period_end,
+                                                                 include_unrounded=student.id in senior_ids)})
         student_count = len(students)
         students_with_data = sum(any(item["counts"].values()) for item in student_averages)
         avg_nutrients, sample_counts, distributions = {}, {}, {}
@@ -336,9 +368,11 @@ class NutritionService:
                 slot_counts[record["slot"]] += 1
         class_ids = {student.class_id for student in students if student.class_id}
         classes = Class.query.filter(Class.id.in_(class_ids)).order_by(Class.id).all() if class_ids else []
-        from app.services.report_assessment_ranges import get_report_assessment_ranges
-        assessment_ranges = get_report_assessment_ranges(cfg)
-        group_analysis, class_analysis = build_group_analysis(students, projection_logs_by_student, attendance, period_start, period_end, assessment_ranges=assessment_ranges)
+        assessment_ranges = snapshot["report_assessment_ranges"]
+        group_analysis, class_analysis = build_group_analysis(
+            students, projection_logs_by_student, attendance, period_start, period_end,
+            assessment_ranges=assessment_ranges, senior_references=senior_references,
+        )
         group_analysis["fat_contributors"] = group_fat_contributors(student_ids, period_start, period_end, cfg)
         cohorts = []
         for cls in classes:
@@ -355,7 +389,7 @@ class NutritionService:
                             "meal_count": sum(attendance[sid]["meal_count"] for sid in ids),
                             "meal_distribution": {slot: sum(sum(rec["slot"] == slot for rec in attendance[sid]["records"]) for sid in ids) for slot in slot_counts}})
         result = {
-            **reference_snapshot(cfg), "scope_type": scope_type, "scope_id": scope_id, "scope_name": scope.name,
+            **snapshot, "scope_type": scope_type, "scope_id": scope_id, "scope_name": scope.name,
             "period_start": period_start.isoformat(), "period_end": period_end.isoformat(),
             "analysis_basis": "student_period_average", "student_count": student_count, "students_with_data": students_with_data,
             "report_nutrient_gains": gains,
@@ -376,18 +410,24 @@ class NutritionService:
         previous_meals = None
         previous_projections = []
         if scope_type == "class" and student_ids:
-            prev_start, prev_end, _ = previous_report_period(period_start, period_end)
             previous = complete_report_meals(student_ids, prev_start, prev_end, cfg)
             previous_meals = previous.attendance
             previous_logs = _group_projection_logs(previous.nutrition_logs, prev_start, prev_end, gains)
-            previous_projections = [project_meals(previous_logs[sid], prev_start, prev_end) for sid in student_ids]
+            previous_projections = [
+                project_meals(previous_logs[sid], prev_start, prev_end, include_unrounded=sid in senior_ids) for sid in student_ids
+            ]
         elif scope_type == "grade":
-            result["advice_grade"] = senior_grade(scope.name, scope.stage.stage_type if scope.stage else None)
+            result["advice_grade"] = senior_grade(scope.name, scope.stage.stage_type if scope.stage else None,
+                                                  stage_name=scope.stage.name if scope.stage else None)
         result["health_summary"] = build_group_health(
             students, student_averages, attendance, period_start, period_end,
             assessment_ranges=assessment_ranges, assessment_scoring=result[SCORING_SNAPSHOT_KEY],
             advice_scope=scope_type, previous_meals=previous_meals, previous_projections=previous_projections,
+            health=health, senior_references=senior_references, previous_senior_references=previous_senior_references,
         )
+        if senior_references:
+            result["senior_nutrition_model"] = {"version": 1, "student_count": len(senior_ids),
+                                                "weights": senior_weights, "grade_min_scores": grade_min_scores}
         result["period_comparison"] = group_period_comparison(result)
         if scope_type == "class":
             result.update(class_id=scope_id, class_avg_score=None)

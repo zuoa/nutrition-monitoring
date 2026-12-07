@@ -685,6 +685,21 @@ class AdminApiTests(unittest.TestCase):
                 self.assertFalse(os.path.exists(self.app.config["LOCAL_RUNTIME_CONFIG_PATH"]))
                 self.assertNotIn("REPORT_ASSESSMENT_SCORING", self.app.config)
 
+    def test_senior_weights_round_trip_and_validation(self):
+        from app.services.report_senior_nutrition import DEFAULT_SENIOR_WEIGHTS, SENIOR_WEIGHTS_CONFIG_KEY, SENIOR_WEIGHTS_KEY
+
+        url, headers = "/api/v1/admin/config", self._auth_headers()
+        self.assertEqual(self.client.get(url, headers=headers).get_json()["data"][SENIOR_WEIGHTS_KEY], DEFAULT_SENIOR_WEIGHTS)
+        custom = {**DEFAULT_SENIOR_WEIGHTS, "protein": 22, "calories": 20}
+        response = self.client.put(url, headers=headers, json={SENIOR_WEIGHTS_KEY: custom})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["data"]["updated_keys"], [SENIOR_WEIGHTS_CONFIG_KEY])
+        self.app.config.pop(SENIOR_WEIGHTS_CONFIG_KEY)
+        for invalid in ({}, {**custom, "protein": True}, {**custom, "protein": 23}, {**custom, "fiber": 3, "protein": 29}):
+            response = self.client.put(url, headers=headers, json={SENIOR_WEIGHTS_KEY: invalid})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(self.client.get(url, headers=headers).get_json()["data"][SENIOR_WEIGHTS_KEY], custom)
+
     def test_update_config_rejects_invalid_weekly_report_time(self):
         res = self.client.put(
             "/api/v1/admin/config",

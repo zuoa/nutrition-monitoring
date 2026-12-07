@@ -575,7 +575,7 @@ export interface GroupMealIndicators {
   avg_nutrients: { calories: number | null; fiber: number | null }
   energy_percentages: { carbohydrate: number; fat: number; protein: number } | null
   macro_sample_count: number
-  reference: { calories_lower: number | null; calories_upper: number | null; fiber_lower: number | null }
+  reference: { calories_lower: number | null; calories_upper: number | null; fiber_lower: number | null; fiber_upper?: number | null }
   assessed_students: number
   passed_students: number
   compliance_rate: number | null
@@ -602,6 +602,16 @@ export interface GroupReportAnalysis extends GroupMealIndicators {
 
 export interface GroupReportContent extends ReportEvidence {
   presentation_html?: string
+  senior_nutrition_model?: { version: number; student_count: number }
+  health_summary?: {
+    core: {
+      key: keyof NutrientData
+      assessed_count?: number
+      passed_count?: number
+      status_counts?: Partial<Record<'low' | 'slightly_low' | 'met' | 'slightly_high' | 'high', number>>
+      above_ul_count?: number
+    }[]
+  }
   group_analysis?: GroupReportAnalysis
   scope_type: 'class' | 'grade' | 'campus'
   scope_id: number

@@ -8,6 +8,7 @@ from app.nutrition_metadata import REPORT_NUTRITION_FIELDS
 from app.services.report_reference import REFERENCE_TABLE, select_reference
 from app.services.report_assessment_ranges import get_report_assessment_ranges
 from app.services.report_assessment_scoring import SCORING_CONFIG_KEY, SCORING_SNAPSHOT_KEY, STATUS_LABELS, get_report_assessment_scoring
+from app.services.report_senior_nutrition import SENIOR_KEYS, SENIOR_REFERENCE_KEY, senior_fields
 
 ASSESSMENT_LEVELS = (
     (90, "A", "达标良好", "good"),
@@ -51,14 +52,25 @@ def age_from_grade(name, stage_type=None):
     return None
 
 
-def senior_grade(name, stage_type=None):
+def _report_stage_type(stage_type, stage_name):
+    stage = getattr(stage_type, "value", stage_type)
+    if stage in (None, "other") and "高中" in (stage_name or ""):
+        return "senior"
+    return stage
+
+
+def senior_grade(name, stage_type=None, *, stage_name=None):
+    stage_type = _report_stage_type(stage_type, stage_name)
+    if stage_type not in (None, "other", "senior"):
+        return None
     grade_age = age_from_grade(name, stage_type)
     return f"senior_{grade_age - 15}" if grade_age in (16, 17, 18) else None
 
 
-def reference_profile(*, as_of, age=None, birth_date=None, gender=None, grade_name=None, class_name=None, stage_type=None):
+def reference_profile(*, as_of, age=None, birth_date=None, gender=None, grade_name=None, class_name=None, stage_type=None, stage_name=None):
     if isinstance(as_of, str):
         as_of = date.fromisoformat(as_of)
+    stage_type = _report_stage_type(stage_type, stage_name)
     if birth_date:
         try:
             birthday = birth_date if isinstance(birth_date, date) else date.fromisoformat(str(birth_date))
@@ -79,6 +91,7 @@ def reference_profile(*, as_of, age=None, birth_date=None, gender=None, grade_na
     group = next((label for low, high, label in age_groups
                   if age is not None and low <= age <= high), None)
     return {"age": age, "age_source": source, "gender": sex, "age_group": group, "grade_name": grade_name,
+            "stage_type": stage_type,
             "senior_grade": senior_grade(grade_name, stage_type) or senior_grade(class_name, stage_type)}
 
 
@@ -88,7 +101,8 @@ def student_reference_profile(student, as_of):
     stage = grade.stage if grade else None
     return reference_profile(as_of=as_of, age=student.age, birth_date=student.birth_date, gender=student.gender,
                              grade_name=grade.name if grade else student.grade_name,
-                             class_name=cls.name if cls else student.class_name, stage_type=stage.stage_type if stage else None)
+                             class_name=cls.name if cls else student.class_name,
+                             stage_type=stage.stage_type if stage else None, stage_name=stage.name if stage else None)
 
 
 def reference_bounds(key, row):
@@ -130,13 +144,38 @@ def _legacy_overall_score(scores, deviations):
     return round(weighted_score * (1 - .5 * severe_distance * severe_distance), 1)
 
 
-def report_nutrient_values(content):
+def report_nutrient_values(content, *, for_assessment=False):
     """Use final estimates when present, preserving missing values and real zeros."""
     projection = content.get("meal_projection") or {}
     values = projection.get("avg_nutrients") if projection else content.get("avg_nutrients")
+    if for_assessment and projection:
+        values = projection.get("unrounded_nutrients", values)
     counts = content.get("nutrient_sample_counts")
     return {key: _number(value) if projection or counts is None or counts.get(key, 0) > 0 else None
             for key, value in (values or {}).items()}
+
+
+def _assess_senior(content, profile, reference):
+    values = report_nutrient_values(content, for_assessment=True) if content.get("meal_projection") else {}
+    fields = senior_fields(values, reference)
+    assessed = [field for field in fields if field["status_key"] is not None]
+    score, level, label, tone = None, None, "待评价", "unknown"
+    reason = ""
+    if len(assessed) == len(SENIOR_KEYS):
+        score = sum(field["score"] for field in assessed)
+        thresholds = reference["grade_min_scores"]
+        _, level, label, tone = next(item for item in ASSESSMENT_LEVELS if score >= thresholds.get(item[1], 0))
+    else:
+        missing = []
+        if not profile.get("gender"):
+            missing.append("性别")
+        if not reference.get("measurement"):
+            missing.append("同次身高体重测量")
+        reason = "缺少" + "、".join(missing) if missing else "营养数据或参考区间不足"
+    return {"version": 7, "score": score, "level": level, "label": label, "tone": tone,
+            "passed_count": sum(field["status_key"] == "met" for field in assessed), "assessed_count": len(assessed),
+            "reference_count": len(SENIOR_KEYS), "reference_energy": reference["energy"],
+            "reference_source": "senior_nutrition", "profile": profile, "fields": fields, "reason": reason}
 
 
 def assess_personal_report(content):
@@ -144,6 +183,8 @@ def assess_personal_report(content):
     if profile is None:
         profile = reference_profile(as_of=content["period_end"], age=content.get("age"), birth_date=content.get("birth_date"),
                                     gender=content.get("gender"), grade_name=content.get("grade_name"), class_name=content.get("class_name"))
+    if SENIOR_REFERENCE_KEY in content:
+        return _assess_senior(content, profile, content[SENIOR_REFERENCE_KEY])
     table = content.get("reference_table") or REFERENCE_TABLE
     row = select_reference(profile, table)
     ranges = get_report_assessment_ranges({"REPORT_ASSESSMENT_RANGES": content.get("report_assessment_ranges")})
@@ -163,7 +204,7 @@ def assess_personal_report(content):
         lower = round(lower, 1) if lower is not None else None
         upper = round(upper, 1) if upper is not None else None
         tone, status = "unknown", "待评价"
-        score = None
+        score = status_key = None
         if value is None:
             status = "暂无数据"
         elif field.key == "cholesterol":
@@ -182,7 +223,7 @@ def assess_personal_report(content):
                     status = "明显" + status
             component_scores[field.key] = score
         fields.append({"key": field.key, "label": field.label, "unit": field.unit, "value": value,
-                       "lower": lower, "upper": upper, "tone": tone, "status": status,
+                       "lower": lower, "upper": upper, "tone": tone, "status": status, "status_key": status_key,
                        "reference": (f"{lower:g}–{upper:g}" if upper is not None else f"≥{lower:g}") if lower is not None else "",
                        "score": round(score, 1) if score is not None else None})
     assessed = [field for field in fields if field["tone"] != "unknown"]

@@ -28,9 +28,11 @@ import MatchWindowEditor from '@/components/admin/MatchWindowEditor'
 import ReportNutrientGainsEditor from '@/components/admin/ReportNutrientGainsEditor'
 import ReportAssessmentRangesEditor from '@/components/admin/ReportAssessmentRangesEditor'
 import ReportAssessmentScoringEditor from '@/components/admin/ReportAssessmentScoringEditor'
+import SeniorNutritionWeightsEditor from '@/components/admin/SeniorNutritionWeightsEditor'
 import ReportAdviceEditor from '@/components/admin/ReportAdviceEditor'
 import { assessmentRangesForm, serializeAssessmentRanges } from '@/lib/reportAssessmentRanges'
 import { assessmentScoringForm, serializeAssessmentScoring, type ReportAssessmentScoring } from '@/lib/reportAssessmentScoring'
+import { seniorWeightsForm, serializeSeniorWeights, type SeniorWeights } from '@/lib/seniorNutrition'
 import VlDebugTab from '@/components/admin/VlDebugTab'
 import { fmtDateTime, cn, isLocalRecognitionMode } from '@/lib/utils'
 import { REPORT_GAIN_FIELDS, defaultReportNutrientGains, type ReportNutrientGains } from '@/lib/nutrition'
@@ -234,6 +236,8 @@ export default function AdminPage() {
   const [reportAssessmentRangesDirty, setReportAssessmentRangesDirty] = useState(false)
   const [reportAssessmentScoring, setReportAssessmentScoring] = useState(() => assessmentScoringForm())
   const [reportAssessmentScoringDirty, setReportAssessmentScoringDirty] = useState(false)
+  const [seniorWeights, setSeniorWeights] = useState(() => seniorWeightsForm())
+  const [seniorWeightsDirty, setSeniorWeightsDirty] = useState(false)
   const [videoAnalysisMaxConcurrency, setVideoAnalysisMaxConcurrency] = useState('2')
   const [videoAnalysisMaxConcurrencyDirty, setVideoAnalysisMaxConcurrencyDirty] = useState(false)
   const [matchWindowStages, setMatchWindowStages] = useState<string[]>(['1', '3', '5'])
@@ -268,6 +272,7 @@ export default function AdminPage() {
     || reportNutrientGainsDirty
     || reportAssessmentRangesDirty
     || reportAssessmentScoringDirty
+    || seniorWeightsDirty
     || videoAnalysisMaxConcurrencyDirty
     || timeOffsetCalibrationDirty
     || matchWindowStagesDirty
@@ -303,6 +308,8 @@ export default function AdminPage() {
       setReportAssessmentRangesDirty(false)
       setReportAssessmentScoring(assessmentScoringForm(res.data.data.report_assessment_scoring))
       setReportAssessmentScoringDirty(false)
+      setSeniorWeights(seniorWeightsForm(res.data.data.report_senior_nutrient_weights))
+      setSeniorWeightsDirty(false)
       setVideoAnalysisMaxConcurrency(String(res.data.data.video_analysis_max_concurrency || 2))
       setVideoAnalysisMaxConcurrencyDirty(false)
       setTimeOffsetCalibration(
@@ -508,10 +515,14 @@ export default function AdminPage() {
   const saveBusinessConfig = async () => {
     let normalizedRanges
     let normalizedScoring: ReportAssessmentScoring | undefined
+    let normalizedSeniorWeights: SeniorWeights | undefined
     try {
       normalizedRanges = serializeAssessmentRanges(reportAssessmentRanges)
       if (reportAssessmentScoringDirty) {
         normalizedScoring = serializeAssessmentScoring(reportAssessmentScoring)
+      }
+      if (seniorWeightsDirty) {
+        normalizedSeniorWeights = serializeSeniorWeights(seniorWeights)
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '请检查营养报告配置')
@@ -577,6 +588,7 @@ export default function AdminPage() {
         report_nutrient_gains: normalizedGains,
         report_assessment_ranges: normalizedRanges,
         ...(normalizedScoring && { report_assessment_scoring: normalizedScoring }),
+        ...(normalizedSeniorWeights && { report_senior_nutrient_weights: normalizedSeniorWeights }),
         meal_slots: normalizedMealSlots,
         video_analysis_max_concurrency: normalizedConcurrency,
         time_offset_calibration: normalizedTimeOffset,
@@ -1579,6 +1591,10 @@ export default function AdminPage() {
 
           <ReportAssessmentScoringEditor value={reportAssessmentScoring}
             onChange={value => { setReportAssessmentScoring(value); setReportAssessmentScoringDirty(true) }}
+            onSave={saveBusinessConfig} saving={savingSystemConfig} dirty={businessConfigDirty} />
+
+          <SeniorNutritionWeightsEditor value={seniorWeights}
+            onChange={value => { setSeniorWeights(value); setSeniorWeightsDirty(true) }}
             onSave={saveBusinessConfig} saving={savingSystemConfig} dirty={businessConfigDirty} />
 
           <ReportAdviceEditor initialRules={config.report_advice_rules} runReferences={config.report_run_energy_references} />

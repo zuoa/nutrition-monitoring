@@ -1,0 +1,6 @@
+{% set reference = content.senior_nutrition_reference %}
+<p class="note">评价依据：杭四中营养系统基础数据优化方案（1.0），统一按 17 岁口径。</p>
+{% if reference.measurement and reference.measurement.uses_target_weight %}
+<p class="note">按目标体重 {{ '%.1f'|format(reference.measurement.calculation_weight_kg) }} kg 计算（实测 {{ '%.1f'|format(reference.measurement.weight_kg) }} kg）。</p>
+{% endif %}
+<p class="note">扩展分档为本方案自定。钙参考线为 800、1000 和 2000 mg/天。</p>

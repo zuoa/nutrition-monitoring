@@ -1,10 +1,4 @@
-export const ASSESSMENT_STATUSES = [
-  { key: 'low', label: '偏低' },
-  { key: 'slightly_low', label: '轻微偏低' },
-  { key: 'met', label: '达标' },
-  { key: 'slightly_high', label: '轻微偏高' },
-  { key: 'high', label: '偏高' },
-] as const
+import { ASSESSMENT_STATUSES } from './nutrition'
 
 export const ASSESSMENT_GRADE_STARTS = ['A', 'B', 'C'] as const
 

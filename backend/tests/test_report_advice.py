@@ -220,6 +220,15 @@ def test_grade_coordination_normal_requires_all_five_nutrients():
     assert selected(content, "grade_weekly", "coordination") == []
 
 
+def test_group_calcium_advice_considers_assessed_students_when_the_mean_meets_the_reference():
+    content = group("grade")
+    content["senior_nutrition_model"] = {"version": 1}
+    calcium = next(field for field in content["health_summary"]["core"] if field["key"] == "calcium")
+    calcium["status_counts"] = {"met": 1, "slightly_low": 1}
+    assert "grade.diet.normal" not in ids(selected(content, "grade_weekly", "diet"))
+    assert "grade.coordination.senior_2.normal" not in ids(selected(content, "grade_weekly", "coordination"))
+
+
 @pytest.mark.parametrize("kind", ["personal_monthly", "campus_weekly", "school_monthly"])
 def test_other_report_types_are_unchanged(kind):
     assert build_advice_snapshot(personal(), kind, {}) is None

@@ -40,6 +40,9 @@ from app.services.report_assessment_ranges import get_report_assessment_ranges, 
 from app.services.report_assessment_scoring import (
     SCORING_CONFIG_KEY, SCORING_SNAPSHOT_KEY, get_report_assessment_scoring, validate_report_assessment_scoring,
 )
+from app.services.report_senior_nutrition import (
+    SENIOR_WEIGHTS_CONFIG_KEY, SENIOR_WEIGHTS_KEY, get_senior_weights, validate_senior_weights,
+)
 from app.services.report_advice import (
     RULES_CONFIG_KEY, RUN_REFERENCES_CONFIG_KEY, get_report_advice_rules, get_run_energy_references,
     validate_report_advice_rules, validate_run_energy_references,
@@ -720,6 +723,7 @@ def get_config():
         "report_nutrient_gains": get_report_nutrient_gains(cfg),
         "report_assessment_ranges": get_report_assessment_ranges(cfg),
         SCORING_SNAPSHOT_KEY: get_report_assessment_scoring(cfg),
+        SENIOR_WEIGHTS_KEY: get_senior_weights(cfg),
         "report_advice_rules": get_report_advice_rules(cfg),
         "report_run_energy_references": get_run_energy_references(cfg),
         # Deprecated derived fields kept for backward compatibility.
@@ -853,6 +857,8 @@ def update_config():
             )
         if SCORING_SNAPSHOT_KEY in data:
             updates[SCORING_CONFIG_KEY] = validate_report_assessment_scoring(data[SCORING_SNAPSHOT_KEY])
+        if SENIOR_WEIGHTS_KEY in data:
+            updates[SENIOR_WEIGHTS_CONFIG_KEY] = validate_senior_weights(data[SENIOR_WEIGHTS_KEY])
         if "report_advice_rules" in data:
             updates[RULES_CONFIG_KEY] = validate_report_advice_rules(
                 data["report_advice_rules"], effective_config.get(RULES_CONFIG_KEY),

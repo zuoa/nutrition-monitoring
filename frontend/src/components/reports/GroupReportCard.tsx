@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   CartesianGrid, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { REPORT_NUTRITION_FIELDS } from '@/lib/nutrition'
+import { ASSESSMENT_STATUSES, REPORT_GAIN_FIELDS, REPORT_NUTRITION_FIELDS } from '@/lib/nutrition'
 import type { GroupReportAnalysis, GroupReportContent, NutrientData, Report } from '@/types'
 import './report.css'
 
@@ -36,6 +36,7 @@ function conclusion(analysis?: GroupReportAnalysis) {
     ratios.carbohydrate < 50 ? '碳水供能偏低' : ratios.carbohydrate > 65 ? '碳水供能偏高' : '',
     ratios.protein < 10 ? '蛋白质供能偏低' : ratios.protein > 15 ? '蛋白质供能偏高' : '',
     avg.fiber != null && ref.fiber_lower != null && avg.fiber < ref.fiber_lower ? '膳食纤维偏低' : '',
+    avg.fiber != null && ref.fiber_upper != null && avg.fiber > ref.fiber_upper ? '膳食纤维偏高' : '',
   ].filter(Boolean)
   const energyTone = between(avg.calories, ref.calories_lower, ref.calories_upper)
   const energy = energyTone === 'good' ? '双餐供能在参考范围内' : energyTone === 'unknown' ? '双餐供能待评价' : '双餐供能需调整'
@@ -79,6 +80,8 @@ export default function GroupReportCard({ content, report, exportMode = false }:
   const ratios = analysis?.energy_percentages
   const ref = analysis?.reference
   const avg = analysis?.avg_nutrients
+  const reportFields = content.senior_nutrition_model ? REPORT_GAIN_FIELDS : REPORT_NUTRITION_FIELDS
+  const hasSeniorModel = Boolean(content.senior_nutrition_model)
   const summary = conclusion(analysis)
   const advice = content.advice_snapshot
     ? content.advice_snapshot.items.map(item => ({ label: item.title, text: item.text, owner: '' }))
@@ -121,7 +124,10 @@ export default function GroupReportCard({ content, report, exportMode = false }:
       <Indicator label="餐次覆盖率" value={percent(coverage?.meal_coverage_rate)} reference="目标 ≥ 90%" tone={between(coverage?.meal_coverage_rate, 90)} />
       <Indicator label="脂肪供能比" value={percent(ratios?.fat)} reference="建议 20–30%" tone={ratioTone(ratios?.fat, 20, 30)} />
       <Indicator label="碳水供能比" value={percent(ratios?.carbohydrate)} reference="建议 50–65%" tone={ratioTone(ratios?.carbohydrate, 50, 65)} />
-      <Indicator label="膳食纤维" value={avg?.fiber == null ? '—' : `${number(avg.fiber)}g`} reference={ref?.fiber_lower == null ? '参考量待补充' : `双餐参考 ≥ ${number(ref.fiber_lower)}g`} tone={between(avg?.fiber, ref?.fiber_lower)} />
+      <Indicator label="膳食纤维" value={avg?.fiber == null ? '—' : `${number(avg.fiber)}g`}
+        reference={ref?.fiber_lower == null ? '参考量待补充' : ref.fiber_upper == null
+          ? `双餐参考 ≥ ${number(ref.fiber_lower)}g` : `双餐参考 ${number(ref.fiber_lower)}–${number(ref.fiber_upper)}g`}
+        tone={between(avg?.fiber, ref?.fiber_lower, ref?.fiber_upper)} />
     </div>
     <section className="nutrition-section">
       <h3>供能比结构 · 红绿灯</h3><p className="nutrition-caption">绿色区间为建议比例，竖线为本期值；三项使用同一组完整营养样本。{analysis ? `覆盖 ${analysis.macro_sample_count} 人。` : ''}</p>
@@ -145,7 +151,7 @@ export default function GroupReportCard({ content, report, exportMode = false }:
       </div> : <p className="nutrition-empty">暂无有效的每日供能记录，补充午晚餐识别后查看趋势。</p>}
     </section>
     <section className="nutrition-section">
-      <h3>{content.scope_type === 'class' ? '本班概况' : '各班级看板'}（餐次覆盖率 / 达标率 / 脂肪供能比）</h3><p className="nutrition-caption">按比例比较班级；达标率仅统计年龄、性别与营养数据齐全的可评价学生。</p>
+      <h3>{content.scope_type === 'class' ? '本班概况' : '各班级看板'}（餐次覆盖率 / 达标率 / 脂肪供能比）</h3><p className="nutrition-caption">达标率以参考资料及营养数据齐全的可评价学生为分母。</p>
       <div className="nutrition-table-scroll"><table className="nutrition-table"><thead><tr><th scope="col">班级</th><th scope="col">餐次覆盖率</th><th scope="col">达标率</th><th scope="col">脂肪供能比</th></tr></thead><tbody>
         {(cohorts.length ? exportMode ? cohorts : cohorts.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE) : [{ name: content.scope_name, analysis }]).map(cohort => {
           const item = cohort.analysis
@@ -171,13 +177,23 @@ export default function GroupReportCard({ content, report, exportMode = false }:
     </section>
     <details className="nutrition-details" open={exportMode || undefined}><summary>营养供给明细与统计口径</summary>
       <p className="nutrition-caption">{analysis?.supply_note || '历史报告明细保留原始在校膳食统计口径。'}</p>
-      <table className="nutrition-table"><thead><tr><th scope="col">营养指标</th><th scope="col">原始记录日均</th><th scope="col">有效人数</th></tr></thead><tbody>{REPORT_NUTRITION_FIELDS.map(field => {
+      <table className="nutrition-table"><thead><tr><th scope="col">营养指标</th><th scope="col">原始记录日均</th><th scope="col">有效人数</th>{hasSeniorModel && <th scope="col">评价结果</th>}</tr></thead><tbody>{reportFields.map(field => {
         const key = field.key as keyof NutrientData
-        return <tr key={key}><th scope="row">{field.label}</th><td>{number(content.avg_nutrients[key])} {field.unit}</td><td>{number(content.nutrient_sample_counts?.[key], 0)} 人</td></tr>
+        const result = content.health_summary?.core.find(item => item.key === key)
+        const unpassed = ASSESSMENT_STATUSES.filter(status => status.key !== 'met' && result?.status_counts?.[status.key])
+        return <tr key={key}><th scope="row">{field.label}</th><td>{number(content.avg_nutrients[key])} {field.unit}</td><td>{number(content.nutrient_sample_counts?.[key], 0)} 人</td>
+          {hasSeniorModel && <td>{result?.assessed_count ? <>
+            达标 {result.passed_count} / {result.assessed_count} 人
+            {unpassed.length > 0 && <small>{unpassed.map(status => `${status.label} ${result.status_counts?.[status.key]} 人`).join(' · ')}</small>}
+            {!!result.above_ul_count && <small>超过钙参考上限 {result.above_ul_count} 人</small>}
+          </> : '待评价'}</td>}
+        </tr>
       })}</tbody></table>
       {analysis ? <div className="nutrition-methods"><p>{analysis.coverage_note}</p><p>识别匹配率 = 有实际营养识别记录的午晚餐次 ÷ 已记录午晚餐次。预计营养不计入识别分子。</p><p>{analysis.compliance_note}</p><p>餐次覆盖率 90% 为本系统观察目标。</p><p>已记录 {coverage?.recorded_meals} / 应记录 {coverage?.expected_meals} 餐；识别匹配 {coverage?.matched_meals} 餐；另有预计就餐 {coverage?.estimated_meals} 餐。</p></div> : null}
     </details>
-    <footer className="nutrition-sources"><p>口径：午+晚双餐日均供给（WS/T 554），不比较全天 DRI。供能参考按适用年龄、性别参考值的 65–75% 计算，膳食纤维按 75% 折算。{analysis?.supply_note}</p><p>人数覆盖：{number(content.students_with_data, 0)} / {number(content.student_count, 0)} 人（{percent(content.data_coverage_rate)}）；餐次覆盖率与人数覆盖率分别统计。</p>
+    <footer className="nutrition-sources"><p>{hasSeniorModel
+      ? '高中学生的午晚餐达标参考按 17 岁个体参考值的 75% 折算。'
+      : '口径：午晚双餐日均供给（WS/T 554）。供能参考按适用年龄、性别参考值的 65–75% 计算，膳食纤维按 75% 折算。'}{analysis?.supply_note}</p><p>人数覆盖：{number(content.students_with_data, 0)} / {number(content.student_count, 0)} 人（{percent(content.data_coverage_rate)}）；餐次覆盖率与人数覆盖率分别统计。</p>
       {content.references?.length ? <p className="nutrition-reference-links">参考依据：{content.references.map(source => <a key={source.id} href={source.url} target="_blank" rel="noopener noreferrer">{source.title} · {source.version}</a>)}</p> : null}
     </footer>
   </article>

@@ -225,13 +225,14 @@ def test_class_monthly_generation_rebuilds_previous_metrics_without_report(group
     group_db.app.config["REPORT_ASSESSMENT_RANGES"] = {"enabled": True}
     first, second, _ = group_db.students
     for month, nutrients in (
-        (6, {"calories": 500, "protein": 15, "fat": 13, "carbohydrate": 75, "fiber": 7}),
-        (7, {"calories": 200, "protein": 3, "fat": 30, "carbohydrate": 20, "fiber": 2}),
+        (6, {"calories": 725, "protein": 20, "fat": 20, "carbohydrate": 105, "fiber": 7, "calcium": 275}),
+        (7, {"calories": 200, "protein": 3, "fat": 30, "carbohydrate": 20, "fiber": 2, "calcium": 100}),
     ):
         for day in range(1, 10):
             db.session.add(NutritionLog(student_id=first.id, log_date=date(2026, month, day), meal_count=1, nutrient_totals={
                 "_quality_version": 3, "_meal_slots": ["breakfast"], "_meals": [{"slot": "breakfast", "nutrients": nutrients}],
             }))
+    sport(first, "2026-06-01T08:00:00", kind=10, height=175, weight=60)
     sport(first, "2026-06-10T08:00:00")
     sport(first, "2026-07-10T08:00:00")
     sport(second, "2026-07-10T08:00:00")

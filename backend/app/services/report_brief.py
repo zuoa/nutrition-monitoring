@@ -37,7 +37,7 @@ def _comparison_chart(core, assessment, previous):
         lower, upper = field.get("lower"), field.get("upper")
         reference = (lower + upper) / 2 if lower is not None and upper is not None else lower
         if field["key"] == "calcium":
-            reference = field.get("chart_reference", row.get("calcium"))
+            reference = field.get("chart_reference", reference if reference is not None else row.get("calcium"))
         if not reference:
             continue
         for series, value in (("current", field["value"]), ("previous", previous.get(field["key"]))):
@@ -67,15 +67,16 @@ def _comparison_chart(core, assessment, previous):
 def brief_report_view(content):
     assessment = assess_personal_report(content)
     by_key = {field["key"]: {
-        **field, "result": f"{field['value']:g}" if field["value"] is not None else "—",
+        **field, "result": f"{round(field['value'], 1):g}" if field["value"] is not None else "—",
         "icon": ICONS.get(field["key"]),
     } for field in assessment["fields"]}
-    calcium = report_nutrient_values(content).get("calcium")
-    by_key["calcium"] = {
-        "key": "calcium", "label": NUTRITION_FIELD_LABELS["calcium"], "unit": NUTRITION_FIELD_UNITS["calcium"],
-        "value": calcium, "result": f"{calcium:g}" if calcium is not None else "—",
-        "tone": "unknown", "status": "仅展示" if calcium is not None else "暂无数据", "icon": None,
-    }
+    if "calcium" not in by_key:
+        calcium = report_nutrient_values(content).get("calcium")
+        by_key["calcium"] = {
+            "key": "calcium", "label": NUTRITION_FIELD_LABELS["calcium"], "unit": NUTRITION_FIELD_UNITS["calcium"],
+            "value": calcium, "result": f"{calcium:g}" if calcium is not None else "—",
+            "tone": "unknown", "status": "仅展示" if calcium is not None else "暂无数据", "icon": None,
+        }
     core = [by_key[key] for key in ("calories", "protein", "carbohydrate", "fiber", "fat", "calcium")]
     assessed = [field for field in core if field["tone"] != "unknown"]
     passed = [field["label"] for field in assessed if field["tone"] == "ok"]

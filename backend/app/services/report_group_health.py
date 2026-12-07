@@ -7,7 +7,8 @@ import math
 from app.models import Report
 from app.nutrition_metadata import NUTRITION_FIELD_LABELS, NUTRITION_FIELD_UNITS
 from app.services.report_assessment import assess_personal_report, report_nutrient_values, student_reference_profile
-from app.services.report_assessment_scoring import SCORING_SNAPSHOT_KEY
+from app.services.report_assessment_scoring import SCORING_SNAPSHOT_KEY, STATUS_LABELS
+from app.services.report_senior_nutrition import SENIOR_REFERENCE_KEY
 from app.services.report_brief import ICONS, _comparison_chart
 from app.services.report_dining_features import period_dining_features
 from app.services.report_health import period_health_context, previous_report_period
@@ -25,21 +26,34 @@ def _mean(values):
 
 def _fields(samples):
     fields = []
+    includes_senior = any(sample["uses_senior_model"] for sample in samples)
     for key in KEYS:
         measured = [sample for sample in samples if sample["values"].get(key) is not None]
         value = _mean(sample["values"][key] for sample in measured)
         bounds = [sample["fields"].get(key, {}) for sample in measured]
         valid = bool(bounds) and all(field.get("lower") is not None for field in bounds)
-        lower = _mean(field["lower"] for field in bounds) if valid else None
-        upper = _mean(field["upper"] for field in bounds) if valid and all(field.get("upper") is not None for field in bounds) else None
+        lower = sum(field["lower"] for field in bounds) / len(bounds) if valid else None
+        upper = (sum(field["upper"] for field in bounds) / len(bounds)
+                 if valid and all(field.get("upper") is not None for field in bounds) else None)
         calcium_references = [sample["calcium_reference"] for sample in measured] if key == "calcium" else []
         chart_reference = _mean(calcium_references) if calcium_references and all(value is not None for value in calcium_references) else None
-        tone = "unknown" if value is None or lower is None else "low" if value < lower else "high" if upper is not None and value > upper else "ok"
-        reference = f"{lower:g}–{upper:g}" if lower is not None and upper is not None else f"≥{lower:g}" if lower is not None else ""
+        compared_value = sum(sample["values"][key] for sample in measured) / len(measured) if valid else None
+        if valid and not includes_senior:
+            lower, upper, compared_value = round(lower, 1), round(upper, 1) if upper is not None else None, value
+        tone = ("unknown" if compared_value is None else "low" if compared_value < lower else
+                "high" if upper is not None and compared_value > upper else "ok")
+        reference = (f"{round(lower, 1):g}–{round(upper, 1):g}" if upper is not None else f"≥{round(lower, 1):g}") if lower is not None else ""
         fields.append({"key": key, "label": NUTRITION_FIELD_LABELS[key], "unit": NUTRITION_FIELD_UNITS[key],
                        "value": value, "result": f"{value:g}" if value is not None else "—", "count": len(measured),
                        "lower": lower, "upper": upper, "reference": reference, "chart_reference": chart_reference, "icon": ICONS.get(key), "tone": tone,
                        "status": "暂无数据" if value is None else {"ok": "正常", "low": "偏低", "high": "偏高", "unknown": "参考供给"}[tone]})
+        if includes_senior:
+            counts = Counter(field["status_key"] for field in bounds if field.get("status_key") is not None)
+            assessed = sum(counts.values())
+            fields[-1].update(status_counts={status: counts[status] for status in STATUS_LABELS},
+                              assessed_count=assessed, passed_count=counts["met"],
+                              pass_rate=round(counts["met"] / assessed * 100, 1) if assessed else None,
+                              above_ul_count=sum(field.get("above_ul", False) for field in bounds))
     return fields
 
 
@@ -55,16 +69,20 @@ def group_period_comparison(content, report_type=None):
             "participating_students": health.get("participating_students"), "nutrients": report_nutrient_values(old)}
 
 
-def _student_samples(students, projections, end, assessment_rules):
+def _student_samples(students, projections, end, assessment_rules, senior_references):
     samples = []
     for student, projection in zip(students, projections):
         profile = student_reference_profile(student, end)
-        assessment = assess_personal_report({"period_end": end.isoformat(), "student_profile": profile,
-                                             **assessment_rules, "meal_projection": projection})
+        senior = senior_references.get(student.id)
+        content = {"period_end": end.isoformat(), "student_profile": profile, **assessment_rules, "meal_projection": projection}
+        if senior:
+            content[SENIOR_REFERENCE_KEY] = senior
+        assessment = assess_personal_report(content)
         reference = select_reference(profile) or {}
-        samples.append({"class_id": student.class_id, "values": projection["avg_nutrients"],
+        samples.append({"class_id": student.class_id, "values": report_nutrient_values(content, for_assessment=bool(senior)),
                         "level": assessment["level"], "fields": {field["key"]: field for field in assessment["fields"]},
-                        "calcium_reference": reference.get("calcium")})
+                        "uses_senior_model": bool(senior),
+                        "calcium_reference": senior["nutrients"]["calcium"]["lower"] if senior else reference.get("calcium")})
     return samples
 
 
@@ -110,14 +128,18 @@ def _group_advice_metrics(health, participants, previous_participants, scope, sa
 
 
 def build_group_health(students, student_averages, attendance, start, end, *, assessment_ranges=None, assessment_scoring=None,
-                       advice_scope=None, previous_meals=None, previous_projections=()):
+                       advice_scope=None, previous_meals=None, previous_projections=(), health=None,
+                       senior_references=None, previous_senior_references=None):
     requests = [(student.id, student.id, start, end) for student in students]
-    health = period_health_context(requests, include_sport_sources=advice_scope in ("class", "grade"))
+    if health is None:
+        health = period_health_context(requests, include_sport_sources=advice_scope in ("class", "grade"))
+    else:
+        health = {student.id: health[student.id] for student in students}
     dining = period_dining_features(requests)
     assessment_rules = {"report_assessment_ranges": assessment_ranges}
     if assessment_scoring is not None:
         assessment_rules[SCORING_SNAPSHOT_KEY] = assessment_scoring
-    samples = _student_samples(students, [average["projection"] for average in student_averages], end, assessment_rules)
+    samples = _student_samples(students, [average["projection"] for average in student_averages], end, assessment_rules, senior_references or {})
     previous_start, previous_end, personal_type = previous_report_period(start, end)
     monthly = personal_type == "personal_monthly"
     breakfast_threshold = _breakfast_threshold(start, end, monthly)
@@ -182,7 +204,7 @@ def build_group_health(students, student_averages, attendance, start, end, *, as
     selection_count = sum(composition.values())
     advice_metrics = {}
     if advice_scope in ("class", "grade"):
-        previous_samples = _student_samples(students, previous_projections, previous_end, assessment_rules)
+        previous_samples = _student_samples(students, previous_projections, previous_end, assessment_rules, previous_senior_references or {})
         advice_metrics = _group_advice_metrics(health, participants, previous_participants, advice_scope, samples, attendance,
                                                breakfast_threshold, previous_samples, previous_meals or {},
                                                _breakfast_threshold(previous_start, previous_end, monthly))
@@ -268,6 +290,7 @@ def group_report_view(content):
     else:
         diet_observation = conclusion
     return {"summary": summary, "core": core, "chart": chart, "distribution": distribution, "body_distribution": body_distribution,
+            "status_labels": STATUS_LABELS, "includes_senior": bool(content.get("senior_nutrition_model")),
             "advice": snapshot_items(content),
             "period_label": period_label, "previous_label": previous_label,
             "cadence": "月报" if monthly else "周报", "scope_label": {"class": "班级", "grade": "年级", "campus": "校区"}[content["scope_type"]],

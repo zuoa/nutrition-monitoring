@@ -11,10 +11,11 @@ from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from app.nutrition_metadata import DAILY_RECOMMENDED, REPORT_NUTRITION_FIELDS, REPORT_NUTRITION_KEYS
+from app.nutrition_metadata import DAILY_RECOMMENDED, NUTRITION_FIELDS, REPORT_NUTRITION_FIELDS, REPORT_NUTRITION_KEYS
 from app.services.report_meals import report_period_meal_statistics
 from app.services.report_assessment import assess_personal_report, student_reference_profile
 from app.services.report_assessment_scoring import SCORING_SNAPSHOT_KEY, get_report_assessment_scoring
+from app.services.report_senior_nutrition import SENIOR_KEYS, SENIOR_REFERENCE_KEY
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates" / "reports"
 CORE_KEYS = REPORT_NUTRITION_KEYS
@@ -174,8 +175,10 @@ def personal_report_view(content):
     projected = projection.get("avg_nutrients") or {}
     assessment = assess_personal_report(content)
     statuses = {field["key"]: field for field in assessment["fields"]}
+    senior = SENIOR_REFERENCE_KEY in content
+    report_fields = [field for field in NUTRITION_FIELDS if field.key in SENIOR_KEYS] if senior else REPORT_NUTRITION_FIELDS
     fields = []
-    for field in REPORT_NUTRITION_FIELDS:
+    for field in report_fields:
         value = _number(averages.get(field.key))
         count = counts.get(field.key, 0)
         measured = value is not None and count > 0
@@ -187,6 +190,8 @@ def personal_report_view(content):
                        "result": f"{result:g}" if result is not None else "—",
                        "status": statuses[field.key]["status"], "tone": statuses[field.key]["tone"],
                        "reference": statuses[field.key]["reference"],
+                       "score": statuses[field.key].get("score"), "weight": statuses[field.key].get("weight"),
+                       "above_ul": statuses[field.key].get("above_ul", False),
                        "projection_meals": (projection.get("nutrient_meal_counts") or {}).get(field.key, 0),
                        "projection_days": (projection.get("nutrient_sample_counts") or {}).get(field.key, 0),
                        "pct": round(count * 100 / coverage["nutrition_days"]) if coverage.get("nutrition_days") else 0})
@@ -222,7 +227,7 @@ def personal_report_view(content):
         suggestions = [item["text"] for item in snapshot_items(content, "diet")]
     else:
         suggestions = content.get("suggestions") or list(GENERAL_SUGGESTIONS)
-    return {"fields": fields, "core": [by_key[key] for key in CORE_KEYS], "weeks": weeks,
+    return {"fields": fields, "core": [by_key[key] for key in (SENIOR_KEYS if senior else CORE_KEYS)], "weeks": weeks,
             "projection": projection, "assessment": assessment,
             "trends": [{**by_key[key], **_trend(content.get("daily_series") or [], key), "color": color}
                        for key, color in (("calories", "#126448"), ("protein", "#417CB2"), ("fat", "#D69A28"))],
@@ -244,8 +249,10 @@ def _reference_charts(assessment):
             return round(number / maximum * 100, 2)
 
         lo, hi = position(lower or 0), position(upper if upper is not None else maximum)
-        label = (f"≥ {lower:g}" if upper is None else f"{lower:g} – {upper:g}") if lower is not None else ""
-        charts.append({**field, "result": f"{value:g}" if value is not None else "—", "range_label": label,
+        label = field["reference"] if assessment["reference_source"] == "senior_nutrition" else (
+            (f"≥ {lower:g}" if upper is None else f"{lower:g} – {upper:g}") if lower is not None else "")
+        result = "—" if value is None else f"{value:.1f}" if assessment["reference_source"] == "senior_nutrition" else f"{value:g}"
+        charts.append({**field, "result": result, "range_label": label,
                        "lower_x": lo, "upper_x": hi, "range_width": hi - lo, "high_width": 100 - hi, "maximum": f"{maximum:g}",
                        "value_x": position(value) if value is not None else None})
     return charts
@@ -292,7 +299,9 @@ def render_personal_html(content, *, page_height=None, report_format="detailed",
     font_css = ""
     if modern or report_format == "brief":
         if embed_fonts:
-            template_text = "".join((TEMPLATE_DIR / name).read_text() for name in (template, "health_analysis.html", "sports_summary.html"))
+            template_text = "".join((TEMPLATE_DIR / name).read_text() for name in (
+                template, "health_analysis.html", "sports_summary.html", "senior_nutrition_reference.html",
+            ))
             characters = "".join(sorted(set(json.dumps([content, view, health_recommendations], ensure_ascii=False) + template_text)))
             font_css = _font_css(characters)
         else:
@@ -359,7 +368,7 @@ def serialize_personal_reports(reports, *, include_html=False):
         if r.report_type.value.startswith("personal_") and str(r.target_id).isdigit() and (r.content or {}).get("report_version") != 2
     ])
     incomplete = [(r.id, int(r.target_id), r.period_start, r.period_end) for r in modern_reports
-                  if str(r.target_id).isdigit()
+                  if str(r.target_id).isdigit() and SENIOR_REFERENCE_KEY not in (r.content or {})
                   and ((r.content or {}).get("meal_statistics") or {}).get("completion_version") != MEAL_COMPLETION_VERSION]
     completions = report_period_completed_meals(incomplete, config) if incomplete else {}
     student_ids = {int(r.target_id) for r in modern_reports
@@ -393,9 +402,10 @@ def serialize_personal_reports(reports, *, include_html=False):
                 if report.id in completions:
                     enrich_report_meals(content, completions[report.id], int(report.target_id))
                 student = students.get(int(report.target_id)) if str(report.target_id).isdigit() else None
-                if student is not None:
+                if student is not None and SENIOR_REFERENCE_KEY not in content:
                     content["student_profile"] = student_reference_profile(student, report.period_end)
-                content[SCORING_SNAPSHOT_KEY] = scoring
+                if SENIOR_REFERENCE_KEY not in content:
+                    content[SCORING_SNAPSHOT_KEY] = scoring
                 content["nutrition_assessment"] = assess_personal_report(content)
                 advice = content.get("advice_snapshot") or {}
                 if advice.get("version") == 2:

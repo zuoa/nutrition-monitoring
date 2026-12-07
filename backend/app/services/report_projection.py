@@ -3,12 +3,14 @@
 import math
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal
 
 from app.nutrition_metadata import NUTRITION_FIELD_KEYS
 
 # WS/T 554—2017 §3.3: breakfast 25–30%, lunch 35–40%, dinner 30–35%.
 # These defaults are a planning choice within those ranges, not an observation.
-MEAL_WEIGHTS = {"breakfast": .25, "lunch": .4, "dinner": .35}
+MEAL_SHARE_PERCENTAGES = {"breakfast": 25, "lunch": 40, "dinner": 35}
+MEAL_WEIGHTS = {slot: percent / 100 for slot, percent in MEAL_SHARE_PERCENTAGES.items()}
 MEAL_WEIGHT_RANGES = {"breakfast": [25, 30], "lunch": [35, 40], "dinner": [30, 35]}
 PROJECTION_NOTE = "高置信度未就餐餐次按零摄入计，其余未记录餐次按已记录餐次的供给水平估算全天；不代表实际全天摄入。"
 
@@ -37,41 +39,42 @@ def _daily_observations(log):
             yield None, totals, len(slots)
 
 
-def project_meals(logs, start, end):
-    accum = {key: {"total": 0., "weight": 0., "meals": 0, "days": 0} for key in NUTRITION_FIELD_KEYS}
+def project_meals(logs, start, end, *, include_unrounded=False):
+    accum = {key: {"total": 0, "weight": 0, "meals": 0, "days": 0} for key in NUTRITION_FIELD_KEYS}
     series = {}
     eligible_days = meal_count = 0
     shares = []
     for log in logs:
         if log.meal_count <= 0:
             continue
-        day = {key: {"total": 0., "weight": 0., "meals": 0} for key in accum}
+        day = {key: {"total": 0, "weight": 0, "meals": 0} for key in accum}
         eligible_slots = set()
         for slot, nutrients, count in _daily_observations(log):
             slots = {slot} if slot else set(log.nutrient_totals["_meal_slots"])
-            weight = sum(MEAL_WEIGHTS[key] for key in slots)
+            weight = sum(MEAL_SHARE_PERCENTAGES[key] for key in slots)
             values = {key: _number(nutrients.get(key)) for key in accum}
             if any(value is not None for value in values.values()):
                 eligible_slots.update(slots)
             for key, value in values.items():
                 if value is not None:
-                    day[key]["total"] += value
+                    # Stored decimal quantities and whole percentage shares keep exact scoring cutoffs.
+                    day[key]["total"] += Decimal(str(value)) if include_unrounded else value
                     day[key]["weight"] += weight
                     day[key]["meals"] += count
         if eligible_slots:
             eligible_days += 1
             meal_count += len(eligible_slots)
-            shares.append(sum(MEAL_WEIGHTS[slot] for slot in eligible_slots))
+            shares.append(sum(MEAL_SHARE_PERCENTAGES[slot] for slot in eligible_slots))
         skipped_slots = (set((log.nutrient_totals or {}).get("_skipped_meal_slots") or []) & MEAL_WEIGHTS.keys()) - eligible_slots
-        skipped_weight = sum(MEAL_WEIGHTS[slot] for slot in skipped_slots)
+        skipped_weight = sum(MEAL_SHARE_PERCENTAGES[slot] for slot in skipped_slots)
         values, counts, weights = {}, {}, {}
         for key, sample in day.items():
             # A high-confidence skipped meal contributes no intake and no meal count.
             # Include its known share so normalization cannot silently invent that meal.
             weight = sample["weight"] + skipped_weight if sample["weight"] else 0
-            values[key] = round(sample["total"] / weight, 1) if weight else None
+            values[key] = round(float(sample["total"] * 100 / weight), 1) if weight else None
             counts[key] = int(weight > 0)
-            weights[key] = round(weight, 4)
+            weights[key] = weight / 100
             if weight:
                 accum[key]["total"] += sample["total"]
                 accum[key]["weight"] += weight
@@ -84,16 +87,18 @@ def project_meals(logs, start, end):
         daily_series.append({"date": day, **series.get(day, {
             "nutrients": {key: None for key in accum}, "sample_counts": {key: 0 for key in accum}, "weights": {key: 0 for key in accum},
         })})
+    averages = {key: float(v["total"] * 100 / v["weight"]) if v["weight"] else None for key, v in accum.items()}
     return {
         "method": "meal_share_ratio", "weights": dict(MEAL_WEIGHTS), "weight_ranges": dict(MEAL_WEIGHT_RANGES),
         "source_id": "ws554-2017", "source_section": "3.3", "assumption": PROJECTION_NOTE,
-        "avg_nutrients": {key: round(v["total"] / v["weight"], 1) if v["weight"] else None for key, v in accum.items()},
+        "avg_nutrients": {key: round(value, 1) if value is not None else None for key, value in averages.items()},
+        **({"unrounded_nutrients": averages} if include_unrounded else {}),
         "nutrient_sample_counts": {key: v["days"] for key, v in accum.items()},
         "nutrient_meal_counts": {key: v["meals"] for key, v in accum.items()},
-        "nutrient_weight_sums": {key: round(v["weight"], 4) for key, v in accum.items()},
-        "recorded_totals": {key: round(v["total"], 2) if v["weight"] else None for key, v in accum.items()},
+        "nutrient_weight_sums": {key: v["weight"] / 100 for key, v in accum.items()},
+        "recorded_totals": {key: round(float(v["total"]), 2) if v["weight"] else None for key, v in accum.items()},
         "eligible_days": eligible_days, "excluded_days": sum(log.meal_count > 0 for log in logs) - eligible_days,
-        "meal_count": meal_count, "average_daily_share": round(sum(shares) / len(shares) * 100, 1) if shares else None,
+        "meal_count": meal_count, "average_daily_share": round(sum(shares) / len(shares), 1) if shares else None,
         "daily_series": daily_series,
     }
 

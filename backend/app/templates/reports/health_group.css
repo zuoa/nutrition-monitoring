@@ -23,3 +23,7 @@
   /* Reserve room for the last note in the PNG renderer's print layout. */
   .body-distribution~.note:last-child{margin-bottom:16px}
 }
+
+.group-paper.senior-nutrition .metrics{grid-auto-rows:minmax(183px,auto)}
+.group-paper.senior-nutrition .metric{min-height:183px}
+.group-paper.senior-nutrition .metric-sample{overflow-wrap:anywhere}
