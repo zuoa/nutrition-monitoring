@@ -66,7 +66,7 @@ export function MobileDishEditor({ editing, form, setForm, mealSlots, saving, an
           <details open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)} className="rounded-2xl border border-border">
             <summary className="cursor-pointer px-4 py-4 text-sm font-medium">营养与更多设置</summary>
             <div className="space-y-5 border-t border-border p-4">
-              <label className="block text-sm font-medium">分析用重量（克）
+              <label className="block text-sm font-medium">每份重量（克）
                 <input value={form.weight} onChange={(event) => setForm((current) => ({ ...current, weight: event.target.value }))} type="number" min="1" inputMode="decimal" className="canteen-input mt-2" />
               </label>
               <label className="block text-sm font-medium">主要食材（选填）
@@ -74,7 +74,10 @@ export function MobileDishEditor({ editing, form, setForm, mealSlots, saving, an
               </label>
               <button type="button" onClick={onAnalyze} disabled={busy || !form.name.trim()} className="canteen-button w-full border border-border text-primary"><Sparkles className="h-4 w-4" />{analyzing ? '正在分析…' : '自动分析营养'}</button>
               <DishTagsEditor value={form} onChange={patch => setForm(current => ({ ...current, ...patch }))} />
-              <p className="text-xs text-muted-foreground">以下营养数值按每 100 克计算。</p>
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <p>AI 按填写的每份重量估算。手动录入请填整份总量，报告直接汇总录入值。</p>
+                {editing && <p>请核对已有数值是否对应当前份量。</p>}
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 {NUTRITION_FIELDS.map(({ key, label, unit }) => <label key={key} className="block text-xs text-muted-foreground">{label}（{unit}）
                   <input value={form[key]} onChange={(event) => setForm((current) => ({ ...current, [key]: event.target.value }))} type="number" min="0" step="any" inputMode="decimal" className="canteen-input mt-1" />

@@ -694,7 +694,11 @@ def download_import_template():
         ws.column_dimensions[chr(64 + idx) if idx <= 26 else "A" + chr(64 + idx - 26)].width = width
 
     # Add a note row
-    note_cell = ws.cell(row=4, column=1, value="说明：带 * 的字段为必填项。分类可选：主食、荤菜、素菜、汤、其他。多选标签用顿号分隔；标签留空保留原值，填 - 清空。")
+    note_cell = ws.cell(
+        row=4, column=1,
+        value="说明：带 * 的字段为必填项。分类可选：主食、荤菜、素菜、汤、其他。"
+        "营养值请填与「份量(g)」对应的整份总量。多选标签用顿号分隔；标签留空保留原值，填 - 清空。",
+    )
     note_cell.font = Font(color="666666", italic=True)
     notes = wb.create_sheet("标签填写说明")
     for row in (("字段", "可选值"), ("食物组", "、".join(FOOD_GROUPS)), ("烹饪方式", "、".join(COOKING_METHODS)),

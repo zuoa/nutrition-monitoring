@@ -1637,7 +1637,7 @@ export default function DishesPage() {
                 <Tabs.Content value="basic" className="space-y-5 focus:outline-none">
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <div className="md:col-span-2">
-                      <label className="text-xs font-medium text-muted-foreground">菜品名称 *</label>
+                      <p className="text-xs font-medium text-muted-foreground">菜品名称 * / 每份重量</p>
                       <div className="mt-1 flex flex-col gap-2 sm:flex-row">
                         <input
                           value={form.name}
@@ -1647,6 +1647,7 @@ export default function DishesPage() {
                         <div className="flex items-center gap-1 px-2 bg-secondary rounded-lg border border-border sm:w-[92px]">
                           <input
                             type="number"
+                            aria-label="每份重量（克）"
                             value={form.weight}
                             onChange={e => setForm(f => ({ ...f, weight: e.target.value }))}
                             className="w-full text-sm bg-transparent text-right focus:outline-none"
@@ -1674,7 +1675,7 @@ export default function DishesPage() {
                         placeholder="描述菜品的主要食材、配菜组成，例如：红烧肉配土豆、青菜炒香菇。可用于更精确的营养成分分析..."
                         className="mt-1 w-full px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-1 focus:ring-foreground/20 resize-none"
                       />
-                      <p className="mt-1 text-xs text-muted-foreground">输入菜品名称和重量，点击 AI 分析自动生成描述和营养成分</p>
+                      <p className="mt-1 text-xs text-muted-foreground">填写每份重量，AI 将按该重量估算一份的营养成分。</p>
                     </div>
 
                     <div>
@@ -1841,8 +1842,9 @@ export default function DishesPage() {
                 <Tabs.Content value="nutrition" className="space-y-4 focus:outline-none">
                   <div className="flex items-center justify-between rounded-xl border border-border bg-secondary/20 px-4 py-3">
                     <div>
-                      <label className="text-xs font-medium text-muted-foreground">能量与营养成分（每100g）</label>
-                      <p className="mt-1 text-xs text-muted-foreground">AI 分析会优先填充这里；也可以手动微调。</p>
+                      <p className="text-xs font-medium text-muted-foreground">能量与营养成分</p>
+                      <p className="mt-1 text-xs text-muted-foreground">AI 按填写的每份重量估算。手动录入请填整份总量，报告直接汇总录入值。</p>
+                      {editing && <p className="mt-1 text-xs text-muted-foreground">请核对已有数值是否对应当前份量。</p>}
                     </div>
                     <button
                       onClick={handleAnalyze}
@@ -2325,7 +2327,7 @@ export default function DishesPage() {
                 </Dialog.Close>
               </div>
               <Dialog.Description className="mt-1 text-sm text-muted-foreground">
-                请选择分析范围，确认后将在后台执行。
+                批量分析按各菜品录入的每份重量估算营养。请选择分析范围。
               </Dialog.Description>
               <fieldset className="mt-5 space-y-3">
                 <legend className="sr-only">分析范围</legend>
