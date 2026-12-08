@@ -18,12 +18,78 @@
 <section class="panel overview{{ ' senior-nutrition' if content.senior_nutrition_reference else '' }}">{{ heading(1, '营养概览') }}<div class="metrics">{% for field in view.core %}<div class="metric {{ field.tone }}" data-nutrient="{{ field.key }}">{% if field.icon %}<img class="metric-icon" src="{{ asset(field.icon) }}" alt="">{% else %}<div class="mineral-icon numeric" aria-hidden="true">Ca</div>{% endif %}<p class="metric-label">{{ '碳水' if field.key == 'carbohydrate' else field.label }}</p><p class="value numeric">{{ field.result }}</p><span class="unit">{{ field.unit }}/天</span>{% if field.status != '仅展示' %}<p class="status {{ field.tone }}">{{ field.status }}</p>{% else %}<p class="status unknown">参考供给</p>{% endif %}{% if field.reference %}<p class="metric-reference">参考 {{ field.reference }} {{ field.unit }}/天</p>{% endif %}{% if field.weight and field.score is not none %}<p class="metric-reference">{{ field.score }} / {{ field.weight }} 分</p>{% endif %}{% if field.get('above_ul') %}<p class="metric-reference">超过钙参考上限</p>{% endif %}</div>{% endfor %}</div>
 <div class="assessment-layout"><svg class="grade-ring" viewBox="0 0 140 140" role="img" aria-label="{{ '营养等级 ' ~ view.assessment.level ~ '级 · ' ~ view.assessment.label if view.assessment.level else '营养等级待评价' }}"><circle cx="70" cy="70" r="53" fill="none" stroke="{{ ('#087443' if view.assessment.tone in ('good', 'fair') else '#E09A17') if view.assessment.level else '#DDEAE3' }}" stroke-width="18"/><text x="70" y="77" text-anchor="middle" font-family="Report Numbers" font-size="43" font-weight="600" fill="#005438">{{ view.assessment.level or '—' }}</text><text x="70" y="98" text-anchor="middle" font-family="Report Sans" font-size="11" fill="#005438">{{ '营养等级' if view.assessment.level else '待评价' }}</text></svg><div class="assessment-copy"><p class="grade {{ view.assessment.tone }}">{{ view.assessment.level ~ '级 · ' if view.assessment.level else '' }}{{ view.assessment.label }}</p>{% if view.assessment.level and "report_assessment_scoring" in content %}<p class="note">综合评分 {{ view.assessment.score }} 分</p>{% endif %}<p class="assessment-summary">{{ view.summary }}</p>{% if not view.assessment.level %}<p class="note">{{ view.assessment.reason }}</p>{% endif %}</div></div><p class="grade-legend">A 达标良好　B 基本达标　C 需改善　D 重点关注</p>{% if content.senior_nutrition_reference %}{% include 'senior_nutrition_reference.html' %}{% elif view.assessment.reference_source == 'fixed_ranges' %}<p class="assessment-reference">评价依据：后台配置的固定达标区间；参考区间不随营养素系数变化。</p>{% elif view.assessment.reference_energy is not none %}<p class="assessment-reference">参考组：{{ view.assessment.profile.age_group }} · {{ '性别未提供，按同年龄段较低值参考' if view.assessment.reference_source == 'age_group_minimum' else view.assessment.profile.gender }}{{ '（年级参考）' if view.assessment.profile.age_source == 'grade' else '' }}；能量参考 {{ '%g'|format(view.assessment.reference_energy) }} kcal/天。参考值不随营养素系数变化。</p>{% endif %}</section>
 <section class="panel comparison">{{ heading(2, '较' ~ view.previous_label ~ '变化') }}<div class="comparison-stats"><div class="count-card"><span>{{ view.previous_label }}</span><strong class="numeric">{{ view.comparison.meal_count if view.comparison.meal_count is not none and view.comparison.meal_count is defined else '—' }}<small>次</small></strong></div><span class="count-arrow" aria-hidden="true">→</span><div class="count-card"><span>{{ view.period_label }}</span><strong class="numeric">{{ content.meal_statistics.meal_count if content.meal_statistics else '—' }}<small>次</small></strong></div><div class="count-card change-card"><span>就餐记录变化</span><strong class="numeric">{{ delta(view.meal_delta) }}</strong></div></div>
-<div class="chart-title"><h3>营养参考比</h3><div class="chart-legend"><span class="previous">● {{ view.previous_label }}</span><span class="current">● {{ view.period_label }}</span><span class="reference">◆ 参考值</span></div></div>
-{% if view.chart.points %}<svg class="comparison-chart" viewBox="0 0 365 274" role="img" aria-label="各营养素相对参考值的比例，参考值为100%">{% for tick in view.chart.ticks %}<line x1="30" x2="347" y1="{{ tick.y }}" y2="{{ tick.y }}" stroke="#E6EBE8"/><text x="25" y="{{ tick.y + 4 }}" text-anchor="end" font-family="Report Numbers" font-size="9" fill="#75857C">{{ tick.value }}%</text>{% endfor %}<line x1="30" x2="347" y1="{{ view.chart.reference_y }}" y2="{{ view.chart.reference_y }}" stroke="#9F9BA9" stroke-dasharray="3 4"/>{% for label in view.chart.labels %}<path d="M{{ label.x }},{{ view.chart.reference_y - 4 }}l4,4 -4,4 -4,-4Z" fill="#96929F"/><text x="{{ label.x }}" y="260" text-anchor="middle" font-family="Report Sans" font-size="11" fill="#12385D">{{ label.text }}</text>{% endfor %}{% for path in view.chart.paths %}<polyline points="{{ path.points }}" fill="none" stroke="{{ '#087C32' if path.series == 'current' else '#1260E8' }}" stroke-width="2"{% if path.series == 'previous' %} stroke-dasharray="6 4"{% endif %}/>{% endfor %}{% for point in view.chart.points %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="4.7" stroke="white" stroke-width="1.2" fill="{{ '#087C32' if point.series == 'current' else '#1260E8' }}"><title>{{ view.period_label if point.series == 'current' else view.previous_label }}{{ point.label }}：{{ point.value }}{{ point.unit }}，参考比{{ point.ratio }}%</title></circle>{% endfor %}</svg>{% else %}<p class="empty chart-empty">补充营养数据及年龄、性别后<br>查看营养对比</p>{% endif %}<p class="note">参考值为100%，各指标按自身参考值对照。{% if not view.comparison.has_report %}暂无{{ view.previous_label }}报告，暂不作营养与就餐对比。{% endif %}</p></section>
+{% set series_labels = {'previous': view.previous_label, 'current': view.period_label} %}
+{% set series_colors = {'previous': '#1260E8', 'current': '#087C32'} %}
+<div class="chart-title">
+  <h3>营养参考变化</h3>
+  {% if view.chart.paths %}<div class="chart-legend band-chart-legend">
+    {% for key, label in series_labels.items() %}{% if view.chart.paths|selectattr('series', 'equalto', key)|first is defined %}
+    <span><i {% if key == 'previous' %}class="dashed" {% endif %}style="border-color:{{ series_colors[key] }}" aria-hidden="true"></i>{{ label }}</span>
+    {% endif %}{% endfor %}
+  </div>{% endif %}
+</div>
+{% if view.chart.points %}
+{% set band_colors = {'high': '#FBEAE6', 'slightly_high': '#FFF1DE', 'met': '#E7F4E9', 'slightly_low': '#E6F0FA', 'low': '#EEE8F7'} %}
+<svg class="comparison-chart" viewBox="0 0 365 248" role="img" aria-label="本期与上期各营养素的参考档位对比">
+  {% for band in view.chart.bands %}
+  <rect x="4" y="{{ band.y }}" width="357" height="{{ view.chart.band_height - 1 }}" fill="{{ band_colors[band.key] }}"/>
+  <text x="13" y="{{ band.y + view.chart.band_height // 2 + 4 }}" font-family="Report Sans" font-size="11" fill="#17382C">{{ band.label }}</text>
+  {% endfor %}
+  {% for label in view.chart.labels %}
+  <text x="{{ label.x }}" y="237" text-anchor="middle" font-family="Report Sans" font-size="11" fill="#17382C">{{ label.text }}</text>
+  {% endfor %}
+  {% for path in view.chart.paths %}
+  <polyline points="{{ path.points }}" fill="none" stroke="{{ series_colors[path.series] }}" stroke-width="2"{% if path.series == 'previous' %} stroke-dasharray="5 3"{% endif %}/>
+  {% endfor %}
+  {% for point in view.chart.points %}
+  <circle cx="{{ point.x }}" cy="{{ point.y }}" r="4.5" stroke="white" stroke-width="1.5" fill="{{ series_colors[point.series] }}">
+    <title>{{ series_labels[point.series] }}{{ point.label }}：{{ '%g'|format(point.value) }} {{ point.unit }}，{{ point.status }}（参考比 {{ '%g'|format(point.ratio) }}%）</title>
+  </circle>
+  {% endfor %}
+</svg>
+<details class="band-chart-details">
+  <summary>查看营养数值</summary>
+  <table>
+    <thead><tr><th scope="col">营养素</th>{% for period in series_labels.values() %}<th scope="col">{{ period }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for label in view.chart.labels %}<tr>
+      <th scope="row">{{ label.text }}</th>
+      {% for key in series_labels %}{% set point = label['values'].get(key) %}
+      <td>{% if point %}{{ '%g'|format(point.value) }} {{ point.unit }} · {{ point.status }}{% else %}—{% endif %}</td>
+      {% endfor %}
+    </tr>{% endfor %}</tbody>
+  </table>
+</details>
+{% else %}<p class="empty chart-empty">补充营养数据和参考资料后<br>查看营养对比</p>{% endif %}
+<p class="note">各指标按本期参考区间划分档位。{% if not view.comparison.has_report %}暂无{{ view.previous_label }}报告。{% endif %}</p>
+</section>
 </div>
 <div class="grid middle-grid">
 <section class="panel sports">{{ heading(3, view.period_label ~ '体育锻炼分析') }}{% if view.sports %}<div class="sport-totals">{{ icon('running') }}<div><span>{{ view.period_label }}练习</span><strong class="numeric">{{ view.sports.practice_count }}<small>次</small></strong></div><div><span>{{ view.previous_label }}练习</span><strong class="numeric">{{ view.sports.previous_practice_count }}<small>次</small></strong></div><div class="sport-change numeric">{{ delta(view.sports.practice_delta if view.sports.previous_has_records else none) }}</div></div><p class="sport-coverage">项目覆盖<b class="numeric">{{ view.sports.project_count }}</b>类{% if view.sports.previous_has_records %}，{% if view.sports.project_count == view.sports.previous_project_count %}与{{ view.previous_label }}持平{% elif view.sports.project_count > view.sports.previous_project_count %}较{{ view.previous_label }}增加{{ view.sports.project_count - view.sports.previous_project_count }}类{% else %}较{{ view.previous_label }}减少{{ view.sports.previous_project_count - view.sports.project_count }}类{% endif %}{% endif %}。<span class="muted">测试记录 {{ view.sports.test_count }} 次</span></p><div class="run-summary"><h3>跑步距离与能量消耗</h3><div class="run-metrics"><div><span>累计跑步里程</span><strong class="numeric">{{ '%g'|format(view.sports.run_distance_m) if view.sports.run_distance_m is defined and view.sports.run_distance_m is not none else '—' }}<small>米</small></strong></div><div><span>估算跑步消耗</span><strong class="numeric">{{ '%g'|format(view.sports.run_energy_kcal) if view.sports.run_energy_kcal is defined and view.sports.run_energy_kcal is not none else '—' }}<small>千卡（kcal）</small></strong></div></div><p class="note">仅统计有效阳光跑；按 1 千卡/千克/公里与最近有效体重估算，缺少体重时不估算消耗。</p></div><div class="rank-heading"><h3>练习次数前三项目</h3><span class="note">同次数按项目编号排序</span></div>{% for project in view.sports.top_projects %}<div class="sport-project">{{ icon('running', 'project-icon') }}<b class="project-name">{{ project.name }}</b><div class="project-track"><span style="width:{{ project.count / view.sports.top_projects[0].count * 100 }}%"></span></div><div class="project-result"><strong class="numeric">{{ project.count }}次</strong><p>{{ view.previous_label }}{{ project.previous_count }}次　{{ delta(project.delta if view.sports.previous_has_records else none) }}</p></div></div>{% else %}<p class="empty">{{ '本期暂无体育练习记录' if view.sports.has_records else '本期暂无体育记录' }}<br><span class="note">未见记录不代表没有运动</span></p>{% endfor %}{% if not view.sports.previous_has_records %}<p class="note">{{ view.previous_label }}未见体育记录，暂不评价练习增减。</p>{% endif %}{% else %}<p class="empty">暂无体育记录，接入体育数据后查看练习分析。</p>{% endif %}{{ activity_block(view.sports, compact=true) }}</section>
-<section class="panel dining">{{ heading(4, '就餐特征分析') }}<div class="composition"><h3>菜品选择占比</h3>{% if view.dining.composition %}<div class="composition-bar" role="img" aria-label="菜品选择占比">{% for group in view.dining.composition %}<span style="width:{{ group.share }}%;background:{{ group.color }}"></span>{% endfor %}</div><div class="composition-legend">{% for group in view.dining.composition %}<div><i style="background:{{ group.color }}"></i><span>{{ group.label }}<b class="numeric">{{ group.share }}%</b></span></div>{% endfor %}</div>{% else %}<p class="empty">暂无有效菜品识别记录</p>{% endif %}</div>{% for key, label, asset_name in [('fat','脂肪','cooking-pot'),('protein','蛋白质','protein')] %}<div class="contribution {{ key }}">{{ icon(asset_name) }}<div class="contribution-main"><p>{{ label }}贡献率最高菜品</p>{% set item = view.dining.contributors[key] if view.dining.contributors else none %}{% if item %}<h3>{{ item.name }}</h3><span class="note">占{{ item.meal_count }}餐完整菜品记录的{{ label }}总量</span>{% else %}<p class="contribution-empty">暂无完整菜品营养记录</p>{% endif %}</div>{% if item %}<strong class="numeric">{{ item.share }}%</strong>{% endif %}</div>{% endfor %}<p class="note dining-note">{% if not view.dining.composition %}暂无实际就餐记录或有效识别结果。{% else %}按已记录菜品选择次数统计；贡献率按菜品营养标注计算。{% endif %}</p></section>
+<section class="panel dining">
+  {{ heading(4, '就餐特征分析') }}
+  <div class="composition">
+    <h3>菜品选择占比</h3>
+    {% if view.dining_composition %}
+    <div class="composition-bar" aria-hidden="true">
+      {% for group in view.dining_composition %}<span style="width:{{ group.share }}%;background:{{ group.color }}" title="{{ group.label }} {{ group.share }}%"></span>{% endfor %}
+    </div>
+    <div class="composition-legend">
+      {% for group in view.dining_composition %}
+      <div><i style="background:{{ group.color }}" aria-hidden="true"></i><span>{{ group.label }}<b class="numeric">{{ group.share }}%</b></span></div>
+      {% endfor %}
+    </div>
+    {% else %}<p class="empty">暂无有效菜品识别记录</p>{% endif %}
+  </div>
+  <h3 class="favorites-title">最喜爱的菜品</h3>
+  {% if view.favorite_dishes %}
+  <p class="note favorites-note">按{{ view.period_label }}有效识别的选择次数排序，米饭不计入。</p>
+  <ul class="favorite-dishes">
+    {% for dish in view.favorite_dishes %}
+    <li><b>{{ dish.name }}</b></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="empty">暂无可用于排名的菜品记录。</p>{% endif %}
+</section>
 </div>
 <div class="grid bottom-grid">
 <section class="panel highlights">{{ heading(5, view.period_label ~ '亮点') }}{% for item in view.highlights %}<div class="advice-row">{{ icon('check') }}<p><b>{{ item.title }}</b><br>{{ item.text }}</p></div>{% endfor %}</section>

@@ -9,7 +9,7 @@ from app.nutrition_metadata import NUTRITION_FIELD_LABELS, NUTRITION_FIELD_UNITS
 from app.services.report_assessment import assess_personal_report, report_nutrient_values, student_reference_profile
 from app.services.report_assessment_scoring import SCORING_SNAPSHOT_KEY, STATUS_LABELS
 from app.services.report_senior_nutrition import SENIOR_REFERENCE_KEY
-from app.services.report_brief import ICONS, _comparison_chart
+from app.services.report_brief import ICONS, comparison_paths
 from app.services.report_dining_features import period_dining_features
 from app.services.report_health import period_health_context, previous_report_period
 from app.services.report_meals import observed_meal_pairs
@@ -234,6 +234,29 @@ def build_group_health(students, student_averages, attendance, start, end, *, as
                                         key=lambda item: (-len(item["food_groups"]), -item["count"], item["id"]))[:3]}}
 
 
+def _comparison_chart(core, previous):
+    points = []
+    for index, field in enumerate(core):
+        lower, upper = field.get("lower"), field.get("upper")
+        reference = (lower + upper) / 2 if lower is not None and upper is not None else lower
+        if field["key"] == "calcium":
+            reference = field.get("chart_reference", reference)
+        if not reference:
+            continue
+        for series, value in (("current", field["value"]), ("previous", previous.get(field["key"]))):
+            if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+                points.append({"index": index, "x": 42 + index * 57, "ratio": round(value / reference * 100, 1),
+                               "series": series, "label": field["label"], "value": value, "unit": field["unit"]})
+    ceiling = max(150, max((point["ratio"] for point in points), default=0))
+    ceiling = (int(ceiling / 50) + 1) * 50
+    for point in points:
+        point["y"] = round(232 - point["ratio"] / ceiling * 200, 1)
+    return {"points": points, "paths": comparison_paths(points, ("current", "previous")),
+            "labels": [{"x": 42 + i * 57, "text": "碳水" if field["key"] == "carbohydrate" else field["label"]} for i, field in enumerate(core)],
+            "ticks": [{"value": round(ceiling * i / 4), "y": 232 - i * 50} for i in range(5)],
+            "reference_y": round(232 - 100 / ceiling * 200, 1)}
+
+
 def group_report_view(content):
     from app.services.report_advice import snapshot_items
     from app.services.report_body import group_coordination_advice
@@ -260,8 +283,7 @@ def group_report_view(content):
         counts = {"thinness": body_counts.get("thinness", 0), "reference": body_counts.get("reference", 0),
                   "overweight": body_counts.get("overweight", 0) + body_counts.get("obesity", 0)}
         body_distribution = {"counts": counts, "assessed": sum(counts.values()), "unassessed": body_counts.get("unknown", 0)}
-    # Shared chart logic normalizes each nutrient to its own reference value.
-    chart = _comparison_chart(core, {"profile": {}}, previous.get("nutrients") or {})
+    chart = _comparison_chart(core, previous.get("nutrients") or {})
     current, old = summary.get("participating_students"), previous.get("participating_students")
     concerns = [field["label"] + field["status"] for field in core if field["tone"] in ("low", "high")]
     conclusion = "；".join(concerns) + "。" if concerns else "各项已评价指标处于参考范围，继续保持多样搭配。" if any(field["tone"] == "ok" for field in core) else "当前评价资料不足，补充营养记录后持续观察。"

@@ -2,6 +2,7 @@
 
 import io
 from copy import deepcopy
+from math import nextafter
 
 import pytest
 from PIL import Image
@@ -58,8 +59,8 @@ def test_brief_does_not_invent_food_group_counts_or_habits():
     html = render_personal_html(content, report_format="brief")
     for unsupported in ("水果次数", "水果摄入次数", "油炸类摄入过多", "早餐摄入达标", "奶类及豆制品摄入适量", "胆固醇", "达标率"):
         assert unsupported not in html
-    assert "就餐特征分析" in html
-    assert "暂无实际就餐记录" in html
+    assert "就餐特征分析" in html and "最喜爱的菜品" in html
+    assert "暂无有效菜品识别记录" in html and "暂无可用于排名的菜品记录" in html
     assert "data:image/png;base64," in html and "data:font/woff2;base64," in html
     assessment = assess_personal_report(content)
     assert f'aria-label="营养等级 {assessment["level"]}级 · {assessment["label"]}"' in html
@@ -70,6 +71,79 @@ def test_brief_does_not_invent_food_group_counts_or_habits():
     assert 'data-nutrient="calcium"' in html and 'class="metric-label">钙</p>' in html
     assert 'data-nutrient="cholesterol"' not in html
     assert 'aria-hidden="true">Ca</div>' in html
+
+
+def test_brief_chart_places_period_values_in_reference_bands():
+    content = assessed_content()
+    content["period_comparison"] = {"has_report": True, "nutrients": {
+        "calories": 2500, "protein": 90, "fiber": 23, "fat": 100,
+    }}
+    chart = brief_report_view(content)["chart"]
+    assert [band["label"] for band in chart["bands"]] == ["偏高", "轻微偏高", "正常", "轻微偏低", "偏低"]
+    points = {(point["series"], point["index"]): point for point in chart["points"]}
+    assert [points["current", index]["status"] for index in range(6)] == ["正常", "轻微偏高", "正常", "偏低", "偏高", "正常"]
+    assert points["previous", 0]["status"] == "轻微偏低"
+    assert points["previous", 1]["status"] == "正常"
+    assert points["previous", 4]["status"] == "轻微偏高"
+    assert ("previous", 2) not in points and ("previous", 5) not in points
+    for point in points.values():
+        band = next(band for band in chart["bands"] if band["label"] == point["status"])
+        assert band["y"] < point["y"] < band["y"] + chart["band_height"]
+    html = render_personal_html(content, report_format="brief")
+    assert "营养参考变化" in html and "查看营养数值" in html
+    assert "上周能量：2500 kcal，轻微偏低" in html
+
+
+def test_senior_brief_chart_uses_individual_thresholds_for_both_periods():
+    from tests.test_report_senior_nutrition import reference
+
+    profile, snapshot = reference(sex="女")
+    protein = snapshot["nutrients"]["protein"]
+    content = {
+        "student_profile": profile, "senior_nutrition_reference": snapshot,
+        "meal_projection": {"avg_nutrients": {"protein": protein["low_boundary"], "calcium": 1000}},
+        "period_comparison": {"nutrients": {"protein": nextafter(protein["low_boundary"], 0), "calcium": 850}},
+    }
+    points = {(point["series"], point["index"]): point["status"] for point in brief_report_view(content)["chart"]["points"]}
+    assert points == {("previous", 1): "偏低", ("current", 1): "轻微偏低",
+                      ("previous", 5): "轻微偏低", ("current", 5): "正常"}
+
+
+def test_favorite_dishes_rank_recognized_choices_after_excluding_rice():
+    content = assessed_content()
+    choices = [
+        {"id": 1, "name": "米饭", "count": 14},
+        {"id": 2, "name": "白米饭（小份）", "count": 12},
+        {"id": 3, "name": "杂粮饭", "count": 10},
+        {"id": 7, "name": "西兰花", "count": 5},
+        {"id": 5, "name": "红烧鱼", "count": 5},
+        {"id": 4, "name": "番茄炒蛋", "count": 6},
+        {"id": 8, "name": "扬州炒饭", "count": 4},
+    ]
+    composition = [
+        {"label": "荤菜", "count": 11, "share": 19.6, "color": "#006442"},
+        {"label": "素菜", "count": 5, "share": 8.9, "color": "#54B65B"},
+        {"label": "主食", "count": 40, "share": 71.4, "color": "#FF8133"},
+        {"label": "其他", "count": 0, "share": 0, "color": "#AAAAB2"},
+    ]
+    content["dining_features"] = {"dish_choices": choices, "composition": composition, "items": []}
+    view = brief_report_view(content)
+    assert view["favorite_dishes"] == [choices[5], choices[4], choices[3]]
+    assert view["dining_composition"] == composition
+    html = render_personal_html(content, report_format="brief")
+    section = html.split('<section class="panel dining">')[1].split("</section>")[0]
+    assert section.index("就餐特征分析") < section.index("菜品选择占比") < section.index("最喜爱的菜品")
+    assert '主食<b class="numeric">71.4%</b>' in section
+    favorites = section.split('<ul class="favorite-dishes">')[1].split("</ul>")[0]
+    assert "<li><b>红烧鱼</b></li>" in favorites and "次" not in favorites
+    assert "白米饭" not in section and "贡献率" not in section
+
+    content["dining_features"] = {"version": 1, "items": [
+        {"key": "variety", "evidence": {"top_dishes": [choices[0], choices[5], choices[6]]}},
+    ]}
+    assert brief_report_view(content)["favorite_dishes"] == [choices[5], choices[6]]
+    content["dining_features"] = {"dish_choices": choices[:3], "items": []}
+    assert brief_report_view(content)["favorite_dishes"] == []
 
 
 def test_reports_show_fixed_reference_and_range_for_2391_kcal():

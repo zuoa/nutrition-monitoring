@@ -132,6 +132,13 @@ def _interval_deviation(value, lower, upper):
     return 0
 
 
+def evaluate_reference_interval(value, lower, upper):
+    deviation = _interval_deviation(value, lower, upper)
+    tone = "low" if value < lower else "high" if upper is not None and value > upper else "ok"
+    status = "met" if tone == "ok" else f"slightly_{tone}" if deviation <= .1 + 1e-9 else tone
+    return status, deviation
+
+
 def _legacy_component_score(deviation):
     distance = min(deviation / .5, 1)
     return 100 * (1 - distance * distance)
@@ -210,9 +217,8 @@ def assess_personal_report(content):
         elif field.key == "cholesterol":
             status = "仅展示"
         elif projection and lower is not None:
-            deviation = _interval_deviation(value, lower, upper)
-            tone = "low" if value < lower else "high" if upper is not None and value > upper else "ok"
-            status_key = "met" if tone == "ok" else f"slightly_{tone}" if deviation <= .1 + 1e-9 else tone
+            status_key, deviation = evaluate_reference_interval(value, lower, upper)
+            tone = {"met": "ok", "slightly_low": "low", "slightly_high": "high"}.get(status_key, status_key)
             status = STATUS_LABELS[status_key]
             if scoring:
                 score = scoring["status_points"][status_key]

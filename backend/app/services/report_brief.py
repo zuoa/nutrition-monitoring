@@ -3,9 +3,10 @@
 import math
 
 from app.nutrition_metadata import NUTRITION_FIELD_LABELS, NUTRITION_FIELD_UNITS
-from app.services.report_assessment import assess_personal_report, report_nutrient_values
-from app.services.report_reference import LIMITATION
-from app.services.report_reference import select_reference
+from app.services.report_assessment import assess_personal_report, evaluate_reference_interval, report_nutrient_values
+from app.services.report_assessment_scoring import STATUS_LABELS
+from app.services.report_reference import LIMITATION, select_reference
+from app.services.report_senior_nutrition import senior_status
 from app.services.report_dining_features import empty_dining_features
 from app.services.report_body import bmi_status, body_coordination_advice, health_advice
 
@@ -29,27 +30,47 @@ ADVICE = {
 }
 
 
-def _comparison_chart(core, assessment, previous):
-    profile = assessment["profile"]
-    row = select_reference(profile) or {}
-    points = []
+CHART_BAND_HEIGHT = 42
+CHART_BAND_ORDER = ("high", "slightly_high", "met", "slightly_low", "low")
+RICE_NAMES = {"米饭", "白米饭", "白米", "白饭", "大米饭", "香米饭", "杂粮饭", "五谷饭", "糙米饭", "二米饭"}
+
+
+def _reference_band_chart(core, assessment, previous, reference_table):
+    row = select_reference(assessment["profile"], reference_table) or {}
+    bands = {key: {"key": key, "label": "正常" if key == "met" else STATUS_LABELS[key], "y": 8 + i * CHART_BAND_HEIGHT}
+             for i, key in enumerate(CHART_BAND_ORDER)}
+    points, labels = [], []
     for index, field in enumerate(core):
+        key = field["key"]
+        label = {"x": 76 + index * 54, "text": "碳水" if key == "carbohydrate" else field["label"], "values": {}}
+        labels.append(label)
         lower, upper = field.get("lower"), field.get("upper")
+        if key == "calcium" and lower is None:
+            lower = row.get("calcium")
         reference = (lower + upper) / 2 if lower is not None and upper is not None else lower
-        if field["key"] == "calcium":
-            reference = field.get("chart_reference", reference if reference is not None else row.get("calcium"))
         if not reference:
             continue
-        for series, value in (("current", field["value"]), ("previous", previous.get(field["key"]))):
-            if type(value) in (int, float) and math.isfinite(value) and value >= 0:
-                points.append({"index": index, "x": 42 + index * 57, "ratio": round(value / reference * 100, 1),
-                               "series": series, "label": field["label"], "value": value, "unit": field["unit"]})
-    ceiling = max(150, max((point["ratio"] for point in points), default=0))
-    ceiling = (int(ceiling / 50) + 1) * 50
-    for point in points:
-        point["y"] = round(232 - point["ratio"] / ceiling * 200, 1)
+        for series, value in (("previous", previous.get(key)), ("current", field["value"])):
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                continue
+            if field.get("low_boundary") is not None:
+                status = senior_status(value, field)
+            else:
+                status, _ = evaluate_reference_interval(value, lower, upper)
+            band = bands[status]
+            # Keep the two series visible even when they share a band.
+            y = band["y"] + CHART_BAND_HEIGHT // 2 + (-5 if series == "previous" else 5)
+            point = {"index": index, "x": label["x"], "y": y, "ratio": round(value / reference * 100, 1),
+                     "series": series, "label": field["label"], "value": value, "unit": field["unit"], "status": band["label"]}
+            points.append(point)
+            label["values"][series] = point
+    paths = comparison_paths(points, ("previous", "current"))
+    return {"points": points, "paths": paths, "labels": labels, "bands": list(bands.values()), "band_height": CHART_BAND_HEIGHT}
+
+
+def comparison_paths(points, series_order):
     paths = []
-    for series in ("current", "previous"):
+    for series in series_order:
         segment, last = [], -2
         for point in [point for point in points if point["series"] == series]:
             if point["index"] != last + 1 and segment:
@@ -59,9 +80,21 @@ def _comparison_chart(core, assessment, previous):
             last = point["index"]
         if segment:
             paths.append({"series": series, "points": " ".join(segment)})
-    return {"points": points, "paths": paths, "labels": [{"x": 42 + i * 57, "text": "碳水" if field["key"] == "carbohydrate" else field["label"]} for i, field in enumerate(core)],
-            "ticks": [{"value": round(ceiling * i / 4), "y": 232 - i * 50} for i in range(5)],
-            "reference_y": round(232 - 100 / ceiling * 200, 1)}
+    return paths
+
+
+def _favorite_dishes(dining, features):
+    choices = dining.get("dish_choices")
+    if choices is None:
+        # Early snapshots only retained the most frequently selected dishes.
+        variety = next((item for item in features if item["key"] == "variety"), {})
+        choices = variety.get("evidence", {}).get("top_dishes", [])
+    dishes = []
+    for dish in choices:
+        name = dish["name"].replace("（", "(").partition("(")[0].strip()
+        if name not in RICE_NAMES:
+            dishes.append(dish)
+    return sorted(dishes, key=lambda dish: (-dish["count"], dish["id"]))[:3]
 
 
 def brief_report_view(content):
@@ -159,8 +192,9 @@ def brief_report_view(content):
             "structure": [by_key[key] for key in ("carbohydrate", "protein", "fat", "fiber")],
             "features": features, "suggestions": suggestions, "health_suggestions": health_suggestions, "family": family,
             "sports": sports, "comparison": comparison, "meal_delta": meal_delta, "meal_counts": meal_counts,
-            "chart": _comparison_chart(core, assessment, comparison.get("nutrients") or {}),
-            "dining": dining, "highlights": highlights[:3], "bmi_status": bmi_status(content.get("body_assessment")),
+            "chart": _reference_band_chart(core, assessment, comparison.get("nutrients") or {}, content.get("reference_table") or None),
+            "dining_composition": dining.get("composition") or [], "favorite_dishes": _favorite_dishes(dining, features),
+            "highlights": highlights[:3], "bmi_status": bmi_status(content.get("body_assessment")),
             "period_label": period_label, "previous_label": previous_label,
             "next_summary": "；".join(item["title"] for item in suggestions) + "。" if suggestions else "",
             "limitations": LIMITATION,
