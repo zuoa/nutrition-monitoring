@@ -4,6 +4,7 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 from flask import Flask
@@ -277,6 +278,50 @@ class ZtkConsumptionSyncServiceTests(unittest.TestCase):
         state = ConsumptionSyncState.query.one()
         self.assertEqual(state.cursor_source_record_id, "1001")
         self.assertEqual(state.cursor_transaction_time.hour, 12)
+
+    def test_enrollment_mode_links_only_by_enrollment_number_and_keeps_source_fields(self):
+        student_a = Student(student_no="100", enrollment_student_no="00200", name="甲")
+        student_b = Student(student_no="00200", card_no="CARD-B", name="乙")
+        student_c = Student(student_no="00300", name="丙")
+        db.session.add_all([student_a, student_b, student_c])
+        db.session.commit()
+        deal_time = datetime(2026, 6, 8, 12, 5, 30)
+        rows = [
+            {"RecID": 1001, "AccNum": "00200", "CardCode": "CARD-A", "AccountName": "甲原名", "DealTime": deal_time, "MonDeal": -7},
+            {"RecID": 1002, "AccNum": "00300", "CardCode": "CARD-B", "AccountName": "来源姓名", "DealTime": deal_time, "MonDeal": -9},
+            {"RecID": 1003, "AccNum": "CARD-B", "CardCode": "CARD-B", "DealTime": deal_time, "MonDeal": -2},
+        ]
+        for expected_counts in [(3, 0), (0, 3)]:
+            service, _ = self._service_with_pages([rows])
+            service.config["ZTK_ACCOUNT_NUMBER_TYPE"] = "enrollment_student_no"
+            result = service.sync_once()
+            self.assertEqual((result["imported"], result["skipped_duplicates"]), expected_counts)
+            self.assertEqual(result["errors"], [])
+
+        linked, missing, card = ConsumptionRecord.query.order_by(ConsumptionRecord.source_record_id).all()
+        self.assertEqual(linked.student_id, student_a.id)
+        self.assertEqual(linked.student_no, "00200")
+        self.assertEqual(linked.source_payload["AccountName"], "甲原名")
+        self.assertEqual(missing.student_no, "00300")
+        self.assertEqual(missing.student_name, "来源姓名")
+        self.assertEqual(missing.card_code, "CARD-B")
+        self.assertEqual(missing.source_record_id, "1002")
+        self.assertEqual(missing.transaction_id, "ztk:PaymentBooks:1002")
+        self.assertIsNone(missing.student_id)
+        self.assertIsNone(card.student_id)
+
+    def test_invalid_account_number_type_blocks_sync_before_connecting(self):
+        for value in ("", None, "card_no"):
+            with self.subTest(value=value):
+                connection_factory = mock.Mock()
+                config = dict(self.app.config, ZTK_ACCOUNT_NUMBER_TYPE=value)
+                service = ZtkConsumptionSyncService(config=config, connection_factory=connection_factory)
+
+                with self.assertRaisesRegex(ValueError, "ZTK_ACCOUNT_NUMBER_TYPE"):
+                    service.sync_once()
+
+                connection_factory.assert_not_called()
+                self.assertEqual(ConsumptionRecord.query.count(), 0)
 
     def test_sync_preserves_recharge_rows_as_positive_amounts(self):
         service, _ = self._service_with_pages([

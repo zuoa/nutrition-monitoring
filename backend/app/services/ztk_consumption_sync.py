@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app import db
 from app.models import ConsumptionRecord, ConsumptionSyncState, Student, TimeCalibrationSample
 from app.services.runtime_config import get_effective_config
+from config import DEFAULT_ZTK_ACCOUNT_NUMBER_TYPE, validate_ztk_account_number_type
 
 logger = logging.getLogger(__name__)
 
@@ -388,7 +389,13 @@ class ZtkConsumptionSyncService:
             return cursor_time - timedelta(minutes=lookback_minutes), 0
         return cursor_time, _to_int(state.cursor_source_record_id)
 
+    def _account_number_type(self) -> str:
+        return validate_ztk_account_number_type(
+            self.config.get("ZTK_ACCOUNT_NUMBER_TYPE", DEFAULT_ZTK_ACCOUNT_NUMBER_TYPE)
+        )
+
     def _validate_config(self) -> None:
+        self._account_number_type()
         missing = [
             key for key in ("ZTK_DB_HOST", "ZTK_DB_NAME", "ZTK_DB_USER", "ZTK_DB_PASSWORD")
             if not _normalize_text(self.config.get(key))
@@ -615,9 +622,7 @@ class ZtkConsumptionSyncService:
 
         transaction_time = self._localize_source_datetime(deal_time)
         amount = _to_decimal(row.get("MonDeal"))
-        # AccNum is the student's school number in the payment-books view.
-        # CardCode is a separate card identifier and must not be stored as a
-        # fallback student number.
+        # Preserve the payment-books account number and store CardCode separately.
         account_number = _normalize_text(row.get("AccNum"))
         card_code = _normalize_text(row.get("CardCode"))
         return ConsumptionRecord(
@@ -669,7 +674,8 @@ class ZtkConsumptionSyncService:
         if not account_number:
             return
 
-        student = Student.query.filter_by(student_no=account_number).first()
+        account_number_type = self._account_number_type()
+        student = Student.query.filter_by(**{account_number_type: account_number}).one_or_none()
         if not student:
             return
 

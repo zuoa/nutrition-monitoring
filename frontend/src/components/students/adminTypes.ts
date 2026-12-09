@@ -41,6 +41,7 @@ export type SchoolNode = {
 export type Student = {
   id: number
   student_no: string
+  enrollment_student_no?: string | null
   registration_no?: string | null
   name: string
   class_id: number | null

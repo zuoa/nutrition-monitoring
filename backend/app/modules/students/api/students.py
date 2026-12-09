@@ -76,8 +76,15 @@ def download_student_import_template():
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "学生名单"
-    sheet.append(["学号", "姓名", "学校", "校区", "学段", "年级", "班级", "消费卡号", "性别", "出生年月日", "年龄"])
-    sheet.append(["2026001", "示例学生", "示范学校", "本部", "初中部", "七年级", "七年级（1）班", "", "女", "2014-01-01", ""])
+    sheet.append(["学号", "姓名", "学校", "校区", "学段", "年级", "班级", "消费卡号", "性别", "出生年月日", "年龄", "入学学号"])
+    sheet.append(["2026001", "示例学生", "示范学校", "本部", "初中部", "七年级", "七年级（1）班", "", "女", "2014-01-01", "", ""])
+    for column in ("A", "L"):
+        sheet.column_dimensions[column].number_format = "@"
+        sheet[f"{column}2"].number_format = "@"
+    instructions = workbook.create_sheet("填写说明")
+    instructions.append(["学号填写当前学号，入学学号填写食堂使用的高一入学学号。两列请按文本填写，以保留前导零（如 001234）。"])
+    instructions.append(["首次补录时请填写系统中已有的现学号；后续换号时，用已登记的入学学号和新的现学号定位并更新原档案。"])
+    instructions.append(["入学学号留空不会清除已登记的号码。如需修正，请在学生档案中编辑。"])
     output = BytesIO()
     workbook.save(output)
     output.seek(0)

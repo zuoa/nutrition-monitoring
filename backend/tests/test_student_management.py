@@ -421,6 +421,11 @@ class StudentManagementTests(unittest.TestCase):
         headers = [cell.value for cell in sheet[1]]
         self.assertIn("出生年月日", headers)
         birthday_column = headers.index("出生年月日") + 1
+        enrollment_example = sheet.cell(row=2, column=headers.index("入学学号") + 1)
+        self.assertIsNone(enrollment_example.value)
+        self.assertEqual(enrollment_example.number_format, "@")
+        self.assertEqual(sheet["A2"].number_format, "@")
+        enrollment_example.value = "001234"
 
         student = create_student({"student_no": "S001", "name": "旧姓名", "class_id": self.class7.id, "age": 17})
         for column, value in enumerate([
@@ -449,6 +454,88 @@ class StudentManagementTests(unittest.TestCase):
         output = io.BytesIO()
         workbook.save(output)
         self.assertEqual(service.preview_file(output.getvalue(), "xlsx")["summary"]["errors"], 1)
+
+    def test_enrollment_number_can_be_maintained_and_searched_independently(self):
+        admin = User(name="管理员", role=RoleEnum.admin)
+        db.session.add(admin)
+        db.session.commit()
+        headers = self._headers(admin)
+        response = self.client.post("/api/v1/students/", headers=headers, json={
+            "student_no": "S002", "enrollment_student_no": " 001234 ", "name": "学生", "class_id": self.class7.id,
+        })
+        self.assertEqual(response.status_code, 200)
+        student = response.get_json()["data"]
+        self.assertEqual(student["enrollment_student_no"], "001234")
+        items = self.client.get("/api/v1/students/?search=001234", headers=headers).get_json()["data"]["items"]
+        self.assertEqual([item["id"] for item in items], [student["id"]])
+        other = create_student({"student_no": "001234", "name": "另一学生", "class_id": self.class7.id})
+        response = self.client.put(f"/api/v1/students/{other.id}", headers=headers, json={"enrollment_student_no": "001234"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIsNone(other.enrollment_student_no)
+
+    def test_import_enrollment_number_then_change_current_number_and_class(self):
+        student = create_student({"student_no": "001234", "name": "原学生", "class_id": self.class7.id})
+        student_id = student.id
+        existing_payment = ConsumptionRecord(student_id=student_id, student_no="001234", transaction_id="original-payment",
+                                             transaction_time=datetime.now(timezone.utc), amount=-12)
+        report = Report(report_type=ReportTypeEnum.personal_weekly, target_id=str(student_id),
+                        period_start=date(2026, 1, 1), period_end=date(2026, 1, 7), content={"saved": True})
+        db.session.add_all([existing_payment, report])
+        db.session.commit()
+        service = StudentImportService()
+        headers = "学号,姓名,学校,校区,学段,年级,班级"
+        original = "001234,原学生,示范学校,本部,初中部,七年级,七年级（1）班"
+        service.import_file((f"{headers},入学学号\n{original},001234\n").encode(), "csv")
+        for content in (f"{headers}\n{original}\n", f"{headers},入学学号\n{original},\n"):
+            service.import_file(content.encode(), "csv")
+            self.assertEqual(student.enrollment_student_no, "001234")
+
+        content = (f"{headers},入学学号\n"
+                   "020815,原学生,示范学校,本部,初中部,八年级,八年级（1）班,001234\n"
+                   "SNEW,新学生,示范学校,本部,初中部,七年级,七年级（1）班,\n").encode()
+        preview = service.preview_file(content, "csv", remove_missing=True)
+        self.assertEqual(preview["summary"], {"total": 2, "creates": 1, "updates": 1, "errors": 0, "deactivates": 0})
+        row = preview["rows"][0]
+        self.assertEqual((row["student_id"], row["previous_student_no"], row["student_no"]), (student_id, "001234", "020815"))
+        with self.assertRaisesRegex(StudentImportError, "变更学号前请先校验并预览"):
+            service.import_file(content, "csv")
+        service.import_file(content, "csv", remove_missing=True, preview_token=preview["preview_token"])
+        self.assertEqual((student.student_no, student.enrollment_student_no, student.class_id), ("020815", "001234", self.class8.id))
+        self.assertTrue(student.is_active)
+        self.assertEqual((existing_payment.student_id, report.target_id), (student_id, str(student_id)))
+        self.assertEqual(service.import_file(content, "csv")["updated"], 2)
+        self.assertEqual(Student.query.count(), 2)
+
+    def test_enrollment_import_rejects_conflicts_and_stale_renumbering(self):
+        first = create_student({"student_no": "S001", "enrollment_student_no": "001", "name": "甲", "class_id": self.class7.id})
+        create_student({"student_no": "S002", "name": "乙", "class_id": self.class7.id})
+        service = StudentImportService()
+
+        def csv(*pairs):
+            return ("学号,姓名,学校,校区,学段,年级,班级,入学学号\n" + "".join(
+                f"{current},学生,示范学校,本部,初中部,七年级,七年级（1）班,{enrollment}\n" for current, enrollment in pairs
+            )).encode()
+
+        for content, message in (
+            (csv(("S002", "001")), "目标学号已被其他学生占用"),
+            (csv(("S001", "002")), "入学学号与原档案不一致"),
+            (csv(("N001", "001"), ("N002", "001")), "文件内入学学号重复"),
+            (csv(("S001", ""), ("N002", "001")), "文件内多行匹配同一学生"),
+        ):
+            preview = service.preview_file(content, "csv")
+            self.assertIn(message, "；".join(error for row in preview["rows"] for error in row["errors"]))
+            with self.assertRaises(StudentImportError):
+                service.import_file(content, "csv", preview_token=preview["preview_token"])
+            self.assertEqual(Student.query.count(), 2)
+            self.assertEqual(first.student_no, "S001")
+
+        changed = csv(("N001", "001"))
+        preview = service.preview_file(changed, "csv")
+        update_student(first.id, {"student_no": "S003"})
+        with self.assertRaises(StudentImportError) as caught:
+            service.import_file(changed, "csv", preview_token=preview["preview_token"])
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(first.student_no, "S003")
 
     def test_import_preserves_unlisted_students_by_default(self):
         missing = create_student({"student_no": "S001", "name": "原学生", "class_id": self.class7.id})

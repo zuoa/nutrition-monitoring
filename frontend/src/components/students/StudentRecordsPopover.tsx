@@ -86,11 +86,11 @@ export function StudentRecordsPopover({ student }: { student: StudentRecordIdent
   const [records, setRecords] = useState<ConsumptionRecord[]>([])
   const [matchesTotal, setMatchesTotal] = useState(0)
   const [recordsTotal, setRecordsTotal] = useState(0)
-  const [loadedKey, setLoadedKey] = useState('')
+  const [loadedStudentId, setLoadedStudentId] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const studentKey = student.student_no
+  const studentId = student.id
 
   const loadRecords = useCallback(async () => {
     const requestId = ++requestIdRef.current
@@ -99,12 +99,12 @@ export function StudentRecordsPopover({ student }: { student: StudentRecordIdent
     try {
       const [matchesResponse, recordsResponse] = await Promise.all([
         consumptionApi.matches({
-          student_no: student.student_no,
+          student_id: studentId,
           page: 1,
           page_size: RECORD_LIMIT,
         }),
         consumptionApi.records({
-          student_no: student.student_no,
+          student_id: studentId,
           page: 1,
           page_size: RECORD_LIMIT,
         }),
@@ -117,7 +117,7 @@ export function StudentRecordsPopover({ student }: { student: StudentRecordIdent
       setRecords(Array.isArray(recordData.items) ? recordData.items : [])
       setMatchesTotal(Number(matchData.total || 0))
       setRecordsTotal(Number(recordData.total || 0))
-      setLoadedKey(studentKey)
+      setLoadedStudentId(studentId)
     } catch {
       if (requestId === requestIdRef.current) {
         setError('记录加载失败，请重试')
@@ -127,7 +127,7 @@ export function StudentRecordsPopover({ student }: { student: StudentRecordIdent
         setLoading(false)
       }
     }
-  }, [student.student_no, studentKey])
+  }, [studentId])
 
   useEffect(() => () => {
     requestIdRef.current += 1
@@ -202,7 +202,7 @@ export function StudentRecordsPopover({ student }: { student: StudentRecordIdent
   const togglePopover = () => {
     const nextOpen = !open
     setOpen(nextOpen)
-    if (nextOpen && loadedKey !== studentKey) {
+    if (nextOpen && loadedStudentId !== studentId) {
       void loadRecords()
     }
   }
@@ -231,7 +231,7 @@ export function StudentRecordsPopover({ student }: { student: StudentRecordIdent
               <div className="min-w-0">
                 <h3 className="truncate text-sm font-semibold">{student.name}的消费记录</h3>
                 <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <span className="font-mono">学号 {student.student_no}</span>
+                  <span className="font-mono">现学号 {student.student_no}</span>
                   <ArrowRight className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
                   <span className={cn('font-mono', !student.card_no && 'text-health-amber')}>
                     {student.card_no ? `消费卡 ${student.card_no}` : '未绑定消费卡'}
@@ -386,7 +386,7 @@ function RecordPanel({ loading, error, empty, emptyText, onRetry, footer, childr
       <div className="flex h-[clamp(240px,42vh,360px)] flex-col items-center justify-center px-6 text-center">
         <ReceiptText className="mb-2 h-6 w-6 text-muted-foreground/60" />
         <p className="text-sm text-muted-foreground">{emptyText}</p>
-        <p className="mt-1 text-xs text-muted-foreground/70">已按学号精确查询</p>
+        <p className="mt-1 text-xs text-muted-foreground/70">仅显示已关联到该学生的记录</p>
       </div>
     )
   }

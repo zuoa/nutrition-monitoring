@@ -1,5 +1,6 @@
 import logging
 import io
+import json
 from datetime import date, datetime, timedelta
 from flask import Blueprint, current_app, request, send_file
 from sqlalchemy import exists, or_
@@ -506,8 +507,12 @@ def import_records():
         return api_error("仅支持 CSV、XLS、XLSX 格式")
 
     field_mapping = request.form.get("field_mapping")
-    import json
-    mapping = json.loads(field_mapping) if field_mapping else {}
+    try:
+        mapping = json.loads(field_mapping) if field_mapping else {}
+    except json.JSONDecodeError:
+        return api_error("字段映射必须为 JSON 对象")
+    if not isinstance(mapping, dict):
+        return api_error("字段映射必须为 JSON 对象")
 
     content = file.read()
     batch_id = _make_import_batch_id()

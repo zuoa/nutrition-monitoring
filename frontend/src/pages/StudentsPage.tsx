@@ -254,15 +254,16 @@ export default function StudentsPage() {
               </select>
               <div className="relative w-full sm:w-64">
                 <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-                <input value={search} onChange={e => { setSearch(e.target.value); setStudentsPage(1) }} placeholder="搜索姓名 / 学号" className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-2 text-sm outline-none transition-colors focus:border-foreground/30 focus:ring-1 focus:ring-foreground/20" />
+                <input value={search} onChange={e => { setSearch(e.target.value); setStudentsPage(1) }} placeholder="搜索姓名 / 现学号 / 入学学号" className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-2 text-sm outline-none transition-colors focus:border-foreground/30 focus:ring-1 focus:ring-foreground/20" />
               </div>
             </div>
           </div>
           <div className="overflow-x-auto">
-            <table className="data-table min-w-[1000px]">
+            <table className="data-table min-w-[1100px]">
               <thead>
                 <tr>
-                  <th>学号</th>
+                  <th>现学号</th>
+                  <th>入学学号</th>
                   <th>姓名</th>
                   <th>班级</th>
                   <th>身高（cm）</th>
@@ -277,14 +278,15 @@ export default function StudentsPage() {
               </thead>
               <tbody>
                 {studentsLoading && (
-                  <tr><td colSpan={isAdmin ? 11 : 10} className="py-12 text-center text-muted-foreground">加载中…</td></tr>
+                  <tr><td colSpan={isAdmin ? 12 : 11} className="py-12 text-center text-muted-foreground">加载中…</td></tr>
                 )}
                 {!studentsLoading && students.length === 0 && (
-                  <tr><td colSpan={isAdmin ? 11 : 10} className="py-12 text-center text-muted-foreground">暂无学生</td></tr>
+                  <tr><td colSpan={isAdmin ? 12 : 11} className="py-12 text-center text-muted-foreground">暂无学生</td></tr>
                 )}
                 {students.map(s => (
                   <tr key={s.id}>
                     <td className="font-mono text-xs">{s.student_no}</td>
+                    <td className="font-mono text-xs">{s.enrollment_student_no || '—'}</td>
                     <td>
                       {s.name}
                       {s.is_locally_disabled && <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">已禁用</span>}

@@ -187,21 +187,25 @@ class StudentSyncServiceTests(unittest.TestCase):
         self.assertNotIn("111G7C1", edu.children_calls)
 
     # ---- 本地覆盖保留 ----
-    def test_sync_updates_dingtalk_student_no_and_preserves_local_card(self):
+    def test_sync_updates_dingtalk_student_no_and_preserves_local_identifiers(self):
         self._sync_org()
         cls = Class.query.filter_by(dingtalk_node_id="111G7C1").one()
-        # dingtalk_user_id 是同步锚点；学号可能在钉钉侧变更，卡号仍保留本地值。
-        db.session.add(Student(
-            student_no="OLD_NO", name="旧名", card_no="OLD_CARD", age=12,
+        # dingtalk_user_id 是同步锚点；现学号可能在钉钉侧变更。
+        student = Student(
+            student_no="OLD_NO", enrollment_student_no="001234", name="旧名", card_no="OLD_CARD", age=12,
             dingtalk_user_id="S001", class_id=cls.id, is_active=True,
-        ))
+        )
+        db.session.add(student)
         db.session.commit()
+        student_id = student.id
 
         StudentSyncService(_make_edu()).sync()
 
         s = Student.query.filter_by(dingtalk_user_id="S001").one()
+        self.assertEqual(s.id, student_id)
         self.assertEqual(s.name, "林晓彤")          # 托管字段被覆盖
         self.assertEqual(s.student_no, "2026001")    # 学号随钉钉同步更新
+        self.assertEqual(s.enrollment_student_no, "001234")
         self.assertEqual(s.card_no, "OLD_CARD")      # 本地字段保留
         self.assertEqual(s.age, 12)
         self.assertEqual(s.class_id, cls.id)

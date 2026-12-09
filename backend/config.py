@@ -142,6 +142,15 @@ def _load_ztk_env(name: str, default: str = "") -> str:
     return os.environ.get(f"ZTK_{name}", os.environ.get(f"ZYTK_{name}", default))
 
 
+DEFAULT_ZTK_ACCOUNT_NUMBER_TYPE = "student_no"
+
+
+def validate_ztk_account_number_type(value: str) -> str:
+    if value not in ("student_no", "enrollment_student_no"):
+        raise ValueError("ZTK_ACCOUNT_NUMBER_TYPE 必须为 student_no 或 enrollment_student_no")
+    return value
+
+
 DEFAULT_VIDEO_SYNC_MEAL_WINDOWS = [
     {"start": "07:00", "end": "09:00"},
     {"start": "11:30", "end": "13:00"},
@@ -177,6 +186,9 @@ class Config:
     ZTK_DB_PASSWORD = _load_ztk_env("DB_PASSWORD")
     ZTK_PAYMENT_BOOKS_TABLE = _load_ztk_env("PAYMENT_BOOKS_TABLE", "dbo.view_ac_paymentbooks")
     ZTK_ACCOUNTS_TABLE = _load_ztk_env("ACCOUNTS_TABLE", "dbo.ac_dict_Accounts")
+    ZTK_ACCOUNT_NUMBER_TYPE = validate_ztk_account_number_type(
+        os.environ.get("ZTK_ACCOUNT_NUMBER_TYPE", DEFAULT_ZTK_ACCOUNT_NUMBER_TYPE)
+    )
     ZTK_SYNC_ENABLED = _load_bool_env("ZTK_SYNC_ENABLED", _load_bool_env("ZYTK_SYNC_ENABLED", False))
     ZTK_SYNC_INTERVAL_MINUTES = max(
         1,

@@ -8,11 +8,12 @@ import re
 import chardet
 import pandas as pd
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 
 from app import db
 from app.modules.students.models.student import Student, StudentSourceEnum, EnrollmentStatusEnum
 from app.modules.students.models.organization import School, Campus, Stage, Grade, Class
-from app.modules.students.services.student_service import StudentManagementError, parse_age, parse_birth_date
+from app.modules.students.services.student_service import StudentManagementError, parse_age, parse_birth_date, parse_enrollment_student_no
 
 
 class StudentImportError(ValueError):
@@ -27,6 +28,7 @@ class StudentImportService:
         "gender": ("gender", "性别"),
         "age": ("age", "年龄"),
         "birth_date": ("birth_date", "出生年月日", "出生日期"),
+        "enrollment_student_no": ("enrollment_student_no", "入学学号"),
     }
 
     def preview_file(self, content: bytes, ext: str, remove_missing: bool = False) -> dict:
@@ -39,8 +41,8 @@ class StudentImportService:
         provided_fields = [field for field, columns in self.OPTIONAL_COLUMNS.items() if any(column in df.columns for column in columns)]
         rows = []
         seen_student_numbers = set()
+        seen_enrollment_numbers = set()
         organization_cache = {}
-        errors = 0
 
         for index, row in df.iterrows():
             row_number = int(index) + 2
@@ -59,6 +61,14 @@ class StudentImportService:
                 messages.append("文件内学号重复")
             else:
                 seen_student_numbers.add(student_no)
+            try:
+                enrollment_student_no = parse_enrollment_student_no(normalized["enrollment_student_no"])
+                if enrollment_student_no:
+                    if enrollment_student_no in seen_enrollment_numbers:
+                        messages.append("文件内入学学号重复")
+                    seen_enrollment_numbers.add(enrollment_student_no)
+            except StudentManagementError as exc:
+                messages.append(str(exc))
             if not normalized["name"]:
                 messages.append("姓名不能为空")
 
@@ -73,8 +83,6 @@ class StudentImportService:
             else:
                 messages.append("学校、校区、学段、年级和班级均不能为空")
 
-            if messages:
-                errors += 1
             rows.append({
                 "row_number": row_number,
                 **normalized,
@@ -83,7 +91,7 @@ class StudentImportService:
             })
 
         class_names = {row["class_id"]: row["class_name"] for row in rows if row["class_id"] is not None}
-        condition = Student.student_no.in_(seen_student_numbers)
+        condition = or_(Student.student_no.in_(seen_student_numbers), Student.enrollment_student_no.in_(seen_enrollment_numbers))
         if remove_missing:
             condition = or_(condition, Student.class_id.in_(class_names))
         query = Student.query.filter(condition).order_by(Student.id).populate_existing()
@@ -91,8 +99,26 @@ class StudentImportService:
             query = query.with_for_update()
         students = query.all()
         existing_by_number = {student.student_no: student for student in students}
+        existing_by_enrollment = {student.enrollment_student_no: student for student in students if student.enrollment_student_no}
+        matched_ids = set()
         for row in rows:
-            row["action"] = "error" if row["errors"] else "update" if row["student_no"] in existing_by_number else "create"
+            current_owner = existing_by_number.get(row["student_no"])
+            enrollment_number = row["enrollment_student_no"]
+            enrollment_owner = existing_by_enrollment.get(enrollment_number)
+            student = enrollment_owner or current_owner
+            if enrollment_owner and current_owner and enrollment_owner.id != current_owner.id:
+                row["errors"].append("目标学号已被其他学生占用")
+            if student:
+                if enrollment_number and student.enrollment_student_no and enrollment_number != student.enrollment_student_no:
+                    row["errors"].append("入学学号与原档案不一致，请在单人档案中核对")
+                if student.id in matched_ids:
+                    row["errors"].append("文件内多行匹配同一学生")
+                elif not row["errors"]:
+                    matched_ids.add(student.id)
+            row["student_id"] = student.id if student else None
+            row["previous_student_no"] = student.student_no if student else None
+            row["action"] = "error" if row["errors"] else "update" if student else "create"
+        errors = sum(row["action"] == "error" for row in rows)
 
         missing_students = []
         if remove_missing and not errors:
@@ -104,7 +130,7 @@ class StudentImportService:
                 "class_name": class_names[student.class_id],
             } for student in students if (
                 student.class_id in class_names
-                and student.student_no not in seen_student_numbers
+                and student.id not in matched_ids
                 and student.enrollment_status == EnrollmentStatusEnum.enrolled
                 and student.is_active
                 and not student.is_locally_disabled
@@ -120,6 +146,7 @@ class StudentImportService:
                 "student_no": student.student_no,
                 "name": student.name,
                 "class_id": student.class_id,
+                "enrollment_student_no": student.enrollment_student_no,
                 "card_no": student.card_no,
                 "gender": student.gender,
                 "age": student.age,
@@ -148,20 +175,27 @@ class StudentImportService:
         try:
             if remove_missing and not preview_token:
                 raise StudentImportError("清理名单外学生前请先校验并预览")
-            preview = self._build_preview(content, ext, remove_missing, lock=remove_missing)
+            preview = self._build_preview(content, ext, remove_missing, lock=True)
+            if preview_token and preview["preview_token"] != preview_token:
+                raise StudentImportError("导入文件、选项或学生数据已发生变化，请重新预览后再执行", 409)
             if preview["summary"]["errors"]:
                 raise StudentImportError("导入文件仍有校验错误，请修正后重新预览")
-            if remove_missing and preview["preview_token"] != preview_token:
-                raise StudentImportError("导入文件、选项或学生数据已发生变化，请重新预览后再执行", 409)
+            rows = preview["rows"]
+            if not preview_token and any(row["action"] == "update" and row["previous_student_no"] != row["student_no"] for row in rows):
+                raise StudentImportError("变更学号前请先校验并预览")
 
             imported = updated = 0
             provided_fields = set(preview["provided_fields"])
-            student_numbers = [row["student_no"] for row in preview["rows"]]
-            existing_by_number = {student.student_no: student for student in Student.query.filter(Student.student_no.in_(student_numbers)).all()}
-            for row in preview["rows"]:
-                student = existing_by_number.get(row["student_no"])
-                if student:
+            student_ids = {row["student_id"] for row in rows if row["student_id"] is not None}
+            student_ids.update(row["student_id"] for row in preview["missing_students"])
+            existing_by_id = {student.id: student for student in Student.query.filter(Student.id.in_(student_ids)).all()}
+            for row in rows:
+                if row["action"] == "update":
+                    student = existing_by_id[row["student_id"]]
+                    student.student_no = row["student_no"]
                     student.name = row["name"]
+                    if row["enrollment_student_no"]:
+                        student.enrollment_student_no = row["enrollment_student_no"]
                     for field in ("card_no", "gender", "age"):
                         if field in provided_fields:
                             setattr(student, field, row[field])
@@ -172,6 +206,7 @@ class StudentImportService:
                 else:
                     student = Student(
                         student_no=row["student_no"],
+                        enrollment_student_no=row["enrollment_student_no"],
                         name=row["name"],
                         card_no=row["card_no"],
                         gender=row["gender"],
@@ -184,11 +219,14 @@ class StudentImportService:
                     db.session.add(student)
                     imported += 1
             for row in preview["missing_students"]:
-                student = db.session.get(Student, row["student_id"])
+                student = existing_by_id[row["student_id"]]
                 student.is_locally_disabled = True
                 student.is_active = False
             db.session.commit()
             return {"imported": imported, "updated": updated, "deactivated": len(preview["missing_students"]), "errors": 0}
+        except IntegrityError as exc:
+            db.session.rollback()
+            raise StudentImportError("学生数据发生冲突，请重新预览后再执行", 409) from exc
         except Exception:
             db.session.rollback()
             raise
@@ -225,7 +263,8 @@ class StudentImportService:
 
     def _normalize_row(self, row) -> dict:
         return {
-            "student_no": self._value(row, "student_no", "学号"),
+            "student_no": self._value(row, "student_no", "学号", "现学号"),
+            "enrollment_student_no": self._value(row, *self.OPTIONAL_COLUMNS["enrollment_student_no"]) or None,
             "name": self._value(row, "name", "姓名"),
             "school_name": self._value(row, "school_name", "学校"),
             "campus_name": self._value(row, "campus_name", "校区"),

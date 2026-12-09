@@ -12,6 +12,7 @@ export function StudentEditorDialog({ student, classes, onClose, onSaved }: {
 }) {
   const [form, setForm] = useState(() => ({
     student_no: student?.student_no || '',
+    enrollment_student_no: student?.enrollment_student_no || '',
     name: student?.name || '',
     class_id: student?.class_id ? String(student.class_id) : '',
     card_no: student?.card_no || '',
@@ -31,14 +32,19 @@ export function StudentEditorDialog({ student, classes, onClose, onSaved }: {
     }
     setSaving(true)
     try {
+      const { enrollment_student_no, ...fields } = form
       const payload: Record<string, any> = {
-        ...form,
+        ...fields,
         student_no: form.student_no.trim(),
         name: form.name.trim(),
         card_no: form.card_no.trim() || null,
         gender: form.gender.trim() || null,
         age: form.age ? Number(form.age) : null,
         birth_date: form.birth_date || null,
+      }
+      const enrollmentNumber = enrollment_student_no.trim() || null
+      if (enrollmentNumber !== (student?.enrollment_student_no ?? null)) {
+        payload.enrollment_student_no = enrollmentNumber
       }
       if (selectedClassIsActive) payload.class_id = Number(form.class_id)
       if (student) await studentApi.update(student.id, payload)
@@ -53,15 +59,19 @@ export function StudentEditorDialog({ student, classes, onClose, onSaved }: {
   return (
     <AdminDialogShell
       title={student ? `编辑 ${student.name}` : '添加学生'}
-      description="学号用于匹配导入数据；调班不会改变已有消费、识别和报告记录。"
+      description="食堂使用高一入学学号。更换现学号或调班，不会改变已有消费、识别和报告记录的归属。"
       onClose={onClose}
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="space-y-1.5 text-sm">
-          <span>学号 *</span>
+          <span>现学号 *</span>
           <input className={fieldClassName} value={form.student_no} onChange={event => setForm(current => ({ ...current, student_no: event.target.value }))} />
         </label>
         <label className="space-y-1.5 text-sm">
+          <span>入学学号</span>
+          <input className={fieldClassName} value={form.enrollment_student_no} maxLength={64} onChange={event => setForm(current => ({ ...current, enrollment_student_no: event.target.value }))} placeholder="食堂使用的高一入学学号" />
+        </label>
+        <label className="space-y-1.5 text-sm sm:col-span-2">
           <span>姓名 *</span>
           <input className={fieldClassName} value={form.name} onChange={event => setForm(current => ({ ...current, name: event.target.value }))} />
         </label>

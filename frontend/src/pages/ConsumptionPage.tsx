@@ -18,7 +18,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { consumptionApi } from '@/api/client'
+import { consumptionApi, type ConsumptionImportMapping } from '@/api/client'
 import { DataPagination } from '@/components/ui/DataPagination'
 import { useUrlPage } from '@/hooks/useUrlPage'
 import { cn, fmtDateTime } from '@/lib/utils'
@@ -26,9 +26,11 @@ import type { ConsumptionRecord, ConsumptionRecordDetail } from '@/types'
 import toast from 'react-hot-toast'
 
 const PAGE_SIZE = 10
-const REQUIRED_FIELDS = ['student_id', 'transaction_time', 'amount', 'transaction_id', 'channel_id']
-const FIELD_LABELS: Record<string, string> = {
-  student_id: '学号/消费卡号',
+const REQUIRED_FIELDS = ['transaction_time', 'amount', 'transaction_id', 'channel_id'] as const
+type AccountField = 'student_id' | 'enrollment_student_no'
+const FIELD_LABELS: Record<keyof ConsumptionImportMapping, string> = {
+  student_id: '现学号/消费卡号',
+  enrollment_student_no: '入学学号',
   student_name: '学生姓名',
   transaction_time: '消费时间',
   amount: '消费金额',
@@ -41,7 +43,7 @@ const FILTER_INPUT_CLASS = 'mt-1 w-full px-3 py-2 text-sm bg-background border b
 interface PreviewData {
   columns: string[]
   preview_rows: Record<string, string>[]
-  suggested_mapping: Record<string, string>
+  suggested_mapping: ConsumptionImportMapping
   total_rows: number
 }
 
@@ -285,7 +287,7 @@ function RecordDetailDialog({ record, detail, loading, error, onClose, onRetry }
 export default function ConsumptionPage() {
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<PreviewData | null>(null)
-  const [mapping, setMapping] = useState<Record<string, string>>({})
+  const [mapping, setMapping] = useState<ConsumptionImportMapping>({})
   const [loading, setLoading] = useState(false)
   const [importing, setImporting] = useState(false)
   const [result, setResult] = useState<ImportResult | null>(null)
@@ -601,9 +603,10 @@ export default function ConsumptionPage() {
 
   const draftHasValues = useMemo(() => Object.values(filterDraft).some(Boolean), [filterDraft])
   const locationFilterEnabled = settings.allowed_locations.length > 0
-  const requiredFields = REQUIRED_FIELDS
-  const mappingComplete = requiredFields.every(f => mapping[f])
-  const mappingFields = ['student_id', 'student_name', 'transaction_time', 'amount', 'transaction_id', 'channel_id']
+  const accountField: AccountField = mapping.enrollment_student_no === undefined ? 'student_id' : 'enrollment_student_no'
+  const requiredFields = [accountField, ...REQUIRED_FIELDS]
+  const mappingComplete = requiredFields.every(field => mapping[field])
+  const mappingFields = [accountField, 'student_name', ...REQUIRED_FIELDS] as const
   const importBlockedBySettings = settingsLoading || !settingsLoaded
   const totalPages = Math.max(1, Math.ceil(recordsTotal / PAGE_SIZE))
   const hasActiveFilters = activeFilterEntries.length > 0
@@ -730,11 +733,23 @@ export default function ConsumptionPage() {
                             <div className="rounded-xl border border-border bg-card p-4">
                               <h4 className="mb-4 text-sm font-medium">字段映射配置</h4>
                               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <label className="text-xs text-muted-foreground">
+                                  学生编号类型
+                                  <select
+                                    value={accountField}
+                                    onChange={e => {
+                                      const field = e.target.value as AccountField
+                                      setMapping(m => ({ ...m, [accountField]: undefined, [field]: m[accountField] || '' }))
+                                    }}
+                                    className={FILTER_INPUT_CLASS}
+                                  >
+                                    <option value="student_id">现学号/消费卡号</option>
+                                    <option value="enrollment_student_no">入学学号</option>
+                                  </select>
+                                </label>
                                 {mappingFields.map((field) => (
-                                  <div key={field}>
-                                    <label className="text-xs text-muted-foreground">
-                                      {FIELD_LABELS[field]}{requiredFields.includes(field) ? ' *' : ''}
-                                    </label>
+                                  <label key={field} className="text-xs text-muted-foreground">
+                                    {FIELD_LABELS[field]}{field !== 'student_name' ? ' *' : ''}
                                     <select
                                       value={mapping[field] || ''}
                                       onChange={e => setMapping(m => ({ ...m, [field]: e.target.value }))}
@@ -743,7 +758,7 @@ export default function ConsumptionPage() {
                                       <option value="">-- 未映射 --</option>
                                       {preview.columns.map(col => <option key={col} value={col}>{col}</option>)}
                                     </select>
-                                  </div>
+                                  </label>
                                 ))}
                               </div>
                               {!mappingComplete && (

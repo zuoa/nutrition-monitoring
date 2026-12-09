@@ -14,6 +14,7 @@ from app.modules.students.models.student import Student
 logger = logging.getLogger(__name__)
 
 STANDARD_FIELDS = {
+    "enrollment_student_no": ["enrollment_student_no", "入学学号", "入学学号 *"],
     "student_id": ["student_id", "学号", "消费卡号", "学号/消费卡号", "学号/消费卡号 *", "card_no", "cardno", "帐号", "账号", "个人编号"],
     "student_name": ["student_name", "学生姓名", "姓名", "name"],
     "transaction_time": ["transaction_time", "消费时间", "消费时间 *", "time", "datetime", "交易时间"],
@@ -115,6 +116,9 @@ class ConsumptionImportService:
     ) -> dict:
         df = self._read_file(content, ext)
         mapping = field_mapping or self._suggest_mapping(list(df.columns))
+        use_enrollment_no = bool(mapping.get("enrollment_student_no"))
+        if use_enrollment_no and mapping.get("student_id"):
+            raise ValueError("入学学号和学号/消费卡号只能映射一项")
         allowed_channels = [
             normalize_location_text(item)
             for item in normalize_allowed_transaction_locations(allowed_locations)
@@ -152,16 +156,17 @@ class ConsumptionImportService:
                     skipped_dup += 1
                     continue
 
-                # Try to link student
-                student = None
-                if record.student_no:
-                    student = Student.query.filter(
-                        (Student.student_no == record.student_no)
-                        | (Student.card_no == record.student_no)
-                    ).first()
-                if student:
-                    record.student_id = student.id
-                    record.student_name = record.student_name or student.name
+                if use_enrollment_no:
+                    student_filter = Student.enrollment_student_no == record.student_no
+                else:
+                    student_filter = or_(
+                        Student.student_no == record.student_no,
+                        Student.card_no == record.student_no,
+                    )
+                students = Student.query.filter(student_filter).limit(2).all()
+                if len(students) == 1:
+                    record.student_id = students[0].id
+                    record.student_name = record.student_name or students[0].name
 
                 db.session.add(record)
                 imported += 1
@@ -220,6 +225,8 @@ class ConsumptionImportService:
                 if alias.lower() in cols_lower:
                     mapping[field] = cols_lower[alias.lower()]
                     break
+        if "enrollment_student_no" in mapping:
+            mapping.pop("student_id", None)
         return mapping
 
     def _map_row(self, row, mapping: dict, batch_id: str) -> tuple[ConsumptionRecord, str] | None:
@@ -229,7 +236,8 @@ class ConsumptionImportService:
                 return str(row[col]).strip()
             return None
 
-        student_no = get("student_id")
+        account_field = "enrollment_student_no" if mapping.get("enrollment_student_no") else "student_id"
+        student_no = get(account_field)
         time_str = get("transaction_time")
         amount_str = get("amount")
         transaction_id = get("transaction_id")

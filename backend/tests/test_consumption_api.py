@@ -6,6 +6,7 @@ import types
 import unittest
 from unittest import mock
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from flask import Flask
 from openpyxl import load_workbook
@@ -61,6 +62,7 @@ from app.models import (  # noqa: E402
     CapturedImage,
     Dish,
     DishRecognition,
+    SportRecord,
     Student,
     CategoryEnum,
     ImageStatusEnum,
@@ -68,6 +70,7 @@ from app.models import (  # noqa: E402
     User,
 )
 from app.services.consumption_location_filter import ENABLED_TRANSACTION_LOCATION_IDS_KEY  # noqa: E402
+from app.services.student_record_exports import write_student_records  # noqa: E402
 from app.utils.jwt_utils import generate_token  # noqa: E402
 
 
@@ -121,6 +124,7 @@ class ConsumptionApiTests(unittest.TestCase):
         db.session.query(CapturedImage).delete()
         db.session.query(Dish).delete()
         db.session.query(ConsumptionRecord).delete()
+        db.session.query(SportRecord).delete()
         db.session.query(ConsumptionSyncState).delete()
         db.session.query(TimeCalibrationSample).delete()
         db.session.query(Student).delete()
@@ -439,6 +443,86 @@ class ConsumptionApiTests(unittest.TestCase):
         self.assertEqual(ConsumptionRecord.query.one().channel_id, "1")
         delay_mock.assert_called_once_with(batch_id)
 
+    def test_import_accepts_explicit_enrollment_mapping_for_generic_number_header(self):
+        student_a = Student(student_no="100", enrollment_student_no="00200", name="甲")
+        student_b = Student(student_no="00200", name="乙")
+        db.session.add_all([student_a, student_b])
+        db.session.commit()
+        content = b"number,time,amount,serial,channel\n00200,2026-03-31 12:05:30,12.50,TX001,1\n"
+        fake_matching = types.ModuleType("app.tasks.matching")
+        fake_matching.run_matching_for_batch = types.SimpleNamespace(delay=mock.Mock())
+
+        with mock.patch.dict(sys.modules, {"app.tasks.matching": fake_matching}):
+            res = self.client.post(
+                "/api/v1/consumption/import",
+                data={
+                    "file": (io.BytesIO(content), "records.csv"),
+                    "field_mapping": '{"enrollment_student_no":"number","transaction_time":"time",'
+                                     '"amount":"amount","transaction_id":"serial","channel_id":"channel"}',
+                },
+                content_type="multipart/form-data",
+                headers=self._auth_headers(),
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["data"]["imported"], 1)
+        record = ConsumptionRecord.query.one()
+        self.assertEqual((record.student_id, record.student_no, record.transaction_id), (student_a.id, "00200", "TX001"))
+
+    def test_details_export_keeps_unlinked_consumption_raw_and_filters_personal_rows_by_fk(self):
+        day = date(2026, 3, 31)
+        moment = datetime(2026, 3, 31, 4, 5, tzinfo=timezone.utc)
+        student_a = Student(student_no="00100", enrollment_student_no="00200", name="甲", class_name="甲班")
+        student_b = Student(student_no="00200", name="乙", class_name="乙班")
+        db.session.add_all([student_a, student_b])
+        db.session.flush()
+        linked = ConsumptionRecord(
+            student_id=student_a.id, student_no="00200", student_name="甲原名",
+            transaction_time=moment, amount=8, transaction_id="tx-linked",
+        )
+        unlinked = ConsumptionRecord(
+            student_no="00200", student_name="档案外姓名",
+            transaction_time=moment, amount=9, transaction_id="tx-unlinked",
+        )
+        image = CapturedImage(capture_date=day, channel_id="1", captured_at=moment, image_path="example.jpg")
+        sport = SportRecord(
+            event_key="sport-1", version="1", school_id="1", product_type=1, sport_type=1, mode=1,
+            person_id="00200", start_time=int(moment.timestamp() * 1000), score=42, raw_result={},
+        )
+        db.session.add_all([linked, unlinked, image, sport])
+        db.session.flush()
+        db.session.add_all([
+            MatchResult(consumption_record_id=unlinked.id, image_id=image.id, status=MatchStatusEnum.matched),
+            DishRecognition(image_id=image.id, dish_name_raw="米饭", confidence=0.9),
+        ])
+        db.session.commit()
+
+        def export(student_no=None):
+            output = io.BytesIO()
+            write_student_records(output, day, day, ZoneInfo("Asia/Shanghai"), self.app.config, student_no=student_no)
+            return load_workbook(output, read_only=True)
+
+        with self.subTest(scope="all"):
+            workbook = export()
+            try:
+                linked_row, unlinked_row = list(workbook["消费流水"].values)[1:]
+                self.assertEqual(linked_row[:3], ("00100", "甲", "甲班"))
+                self.assertEqual(linked_row[-1], "00200")
+                self.assertEqual(unlinked_row[:3], ("00200", "档案外姓名", None))
+                self.assertEqual(unlinked_row[-1], "00200")
+                self.assertEqual(list(workbook["识别菜品"].values)[1][:3], ("00200", "档案外姓名", None))
+            finally:
+                workbook.close()
+
+        with self.subTest(scope="current student number"):
+            workbook = export("00200")
+            try:
+                self.assertEqual(len(list(workbook["消费流水"].values)), 1)
+                self.assertEqual(len(list(workbook["识别菜品"].values)), 1)
+                self.assertEqual(list(workbook["运动记录"].values)[1][:3], ("00200", "乙", "乙班"))
+            finally:
+                workbook.close()
+
     def test_db_sync_status_returns_state(self):
         self.app.config.update(
             ZTK_SYNC_ENABLED=True,
@@ -666,6 +750,26 @@ class ConsumptionApiTests(unittest.TestCase):
             ],
             ["tx-card-in-source-payload", "tx-internal-id-only"],
         )
+
+    def test_student_id_filter_keeps_linked_records_after_the_current_number_changes(self):
+        student = Student(student_no="020815", enrollment_student_no="001234", name="学生甲")
+        other = Student(student_no="001234", name="学生乙")
+        db.session.add_all([student, other])
+        db.session.flush()
+        for transaction_id, student_id in (("linked", student.id), ("other", other.id), ("unlinked", None)):
+            db.session.add(ConsumptionRecord(
+                student_no="001234", student_id=student_id, transaction_id=f"tx-{transaction_id}", amount=-12,
+                transaction_time=datetime(2026, 3, 31, 12, 0, tzinfo=timezone.utc),
+            ))
+        db.session.commit()
+
+        for endpoint in ("records", "matches"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.get(f"/api/v1/consumption/{endpoint}?student_id={student.id}", headers=self._auth_headers())
+                self.assertEqual(response.status_code, 200)
+                items = response.get_json()["data"]["items"]
+                records = [item if endpoint == "records" else item["consumption_record"] for item in items]
+                self.assertEqual([record["transaction_id"] for record in records], ["tx-linked"])
 
     def test_student_number_filter_resolves_ztk_acc_num_without_card_number(self):
         db.session.add(Student(

@@ -230,6 +230,11 @@ export const analysisApi = {
 }
 
 // ─── Consumption ──────────────────────────────────────────────────────────────
+export type ConsumptionImportMapping = Partial<Record<
+  'student_id' | 'enrollment_student_no' | 'student_name' | 'transaction_time' | 'amount' | 'transaction_id' | 'channel_id',
+  string
+>>
+
 export const consumptionApi = {
   importSettings: () =>
     client.get<any>('/v1/consumption/import-settings'),
@@ -244,7 +249,7 @@ export const consumptionApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
     })
   },
-  import: (file: File, fieldMapping?: Record<string, string>) => {
+  import: (file: File, fieldMapping?: ConsumptionImportMapping) => {
     const fd = new FormData()
     fd.append('file', file)
     if (fieldMapping) fd.append('field_mapping', JSON.stringify(fieldMapping))

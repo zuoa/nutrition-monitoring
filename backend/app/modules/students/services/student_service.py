@@ -105,6 +105,7 @@ def list_students(user: User, args: dict, include_latest_report: bool = False):
         q = q.filter(db.or_(
             Student.name.ilike(f"%{search}%"),
             Student.student_no.ilike(f"%{search}%"),
+            Student.enrollment_student_no.ilike(f"%{search}%"),
         ))
     q = q.order_by(Student.class_id, Student.name)
     items, total, page, page_size = paginate(q)
@@ -122,6 +123,16 @@ def get_student(student_id: int) -> Student | None:
     return db.session.get(Student, student_id)
 
 
+def _validate_enrollment_student_no(value: str | None, student_id: int | None = None) -> None:
+    if value is None:
+        return
+    query = Student.query.filter_by(enrollment_student_no=value)
+    if student_id is not None:
+        query = query.filter(Student.id != student_id)
+    if query.first():
+        raise StudentManagementError("入学学号已存在", 409)
+
+
 def create_student(data: dict) -> Student:
     student_no = str(data.get("student_no") or "").strip()
     name = str(data.get("name") or "").strip()
@@ -129,9 +140,12 @@ def create_student(data: dict) -> Student:
         raise StudentManagementError("学号和姓名不能为空")
     if Student.query.filter_by(student_no=student_no).first():
         raise StudentManagementError("学号已存在", 409)
+    enrollment_student_no = parse_enrollment_student_no(data.get("enrollment_student_no"))
+    _validate_enrollment_student_no(enrollment_student_no)
     class_ = _active_class(data.get("class_id"))
     student = Student(
         student_no=student_no,
+        enrollment_student_no=enrollment_student_no,
         name=name,
         class_id=class_.id,
         card_no=_optional_text(data.get("card_no")),
@@ -155,6 +169,10 @@ def update_student(student_id: int, data: dict) -> Student | None:
     # Validate demographics before applying any updates to this session.
     age = parse_age(data.get("age")) if "age" in data else student.age
     birth_date = parse_birth_date(data.get("birth_date")) if "birth_date" in data else student.birth_date
+    enrollment_student_no = student.enrollment_student_no
+    if "enrollment_student_no" in data:
+        enrollment_student_no = parse_enrollment_student_no(data["enrollment_student_no"])
+        _validate_enrollment_student_no(enrollment_student_no, student.id)
     # is_active 作为 is_locally_disabled 的兼容入口：旧前端直接传 is_active 时，
     # 在此转成 is_locally_disabled，避免被静默忽略（is_locally_disabled 优先）。
     if "is_active" in data and "is_locally_disabled" not in data:
@@ -179,6 +197,7 @@ def update_student(student_id: int, data: dict) -> Student | None:
             setattr(student, field, _optional_text(data.get(field)))
     student.age = age
     student.birth_date = birth_date
+    student.enrollment_student_no = enrollment_student_no
     if "is_locally_disabled" in data:
         student.is_locally_disabled = bool(data["is_locally_disabled"])
     if "enrollment_status" in data:
@@ -297,6 +316,15 @@ def _active_class(class_id) -> Class:
 
 def _optional_text(value):
     return str(value).strip() or None if value is not None else None
+
+
+def parse_enrollment_student_no(value) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise StudentManagementError("入学学号须按文本填写")
+    number = _optional_text(value)
+    if number and (len(number) > 64 or "\x00" in number):
+        raise StudentManagementError("入学学号格式无效（最多64字符）")
+    return number
 
 
 def parse_age(value):

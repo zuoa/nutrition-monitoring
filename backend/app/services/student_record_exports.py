@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, select
 
 from app import db
 from app.models import (
@@ -45,12 +45,6 @@ def _person_columns(source_no, source_name=None):
     return number.label("student_no"), name, func.coalesce(Class.name, Student.class_name)
 
 
-def _student_link(student_id):
-    return or_(Student.id == student_id, and_(
-        student_id.is_(None), Student.student_no == func.nullif(ConsumptionRecord.student_no, ""),
-    ))
-
-
 def _meal_query(start, stop):
     transaction = ConsumptionRecord
     match = MatchResult
@@ -65,7 +59,7 @@ def _meal_query(start, stop):
         .join(CapturedImage, CapturedImage.id == match.image_id)
         .join(recognition, recognition.image_id == match.image_id)
         .outerjoin(transaction, transaction.id == match.consumption_record_id)
-        .outerjoin(Student, _student_link(func.coalesce(match.student_id, transaction.student_id)))
+        .outerjoin(Student, Student.id == func.coalesce(match.student_id, transaction.student_id))
         .outerjoin(Class, Class.id == Student.class_id)
         .outerjoin(Dish, Dish.id == recognition.dish_id)
         .where(match.status.in_((MatchStatusEnum.matched, MatchStatusEnum.confirmed)),
@@ -81,7 +75,7 @@ def _payment_query(start, stop):
         select(*person, record.transaction_time, record.amount, record.channel_id, record.transaction_id,
                record.id, record.source_system, record.source_record_id, record.student_no)
         .select_from(record)
-        .outerjoin(Student, _student_link(record.student_id))
+        .outerjoin(Student, Student.id == record.student_id)
         .outerjoin(Class, Class.id == Student.class_id)
         .where(record.transaction_time >= start, record.transaction_time < stop)
         .order_by(person[0].nulls_last(), record.transaction_time, record.id)
@@ -143,13 +137,13 @@ def _write_sheet(workbook, name, columns, rows):
 def _populate_workbook(workbook, connection, start, stop, tz, config, student_no):
     slots = get_meal_slot_map(config)
 
-    def records(query):
+    def records(query, student_number_column):
         if student_no:
-            query = query.where(query.selected_columns.student_no == student_no)
+            query = query.where(student_number_column == student_no)
         return connection.execute(query)
 
     def meals():
-        for row in records(_meal_query(start, stop)):
+        for row in records(_meal_query(start, stop), Student.student_no):
             number, name, class_name, moment, dish_name, raw_name, confidence, low_confidence, manual, status, *ids = row
             local = _local_time(moment, tz)
             slot = resolve_meal_slot_for_datetime(local, str(tz), config)
@@ -157,13 +151,14 @@ def _populate_workbook(workbook, connection, start, stop, tz, config, student_no
                    dish_name, raw_name, confidence, low_confidence, manual, status.value, *ids)
 
     def payments():
-        for number, name, class_name, moment, *values in records(_payment_query(start, stop)):
+        for number, name, class_name, moment, *values in records(_payment_query(start, stop), Student.student_no):
             yield (number, name, class_name, _local_time(moment, tz).isoformat(sep=" "), *values)
 
     sport_overflow = []
 
     def sports():
-        for number, name, class_name, epoch, sport_type, mode, *values, record_id, raw in records(_sport_query(start, stop)):
+        query = _sport_query(start, stop)
+        for number, name, class_name, epoch, sport_type, mode, *values, record_id, raw in records(query, query.selected_columns.student_no):
             local = datetime.fromtimestamp(epoch / 1000, tz)
             payload = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
             if len(payload) > JSON_CHUNK_SIZE:

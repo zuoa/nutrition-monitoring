@@ -68,6 +68,7 @@ class Student(db.Model):
     )
 
     # 本地可编辑字段（同步不覆盖）
+    enrollment_student_no = db.Column(db.String(64), unique=True, index=True)
     card_no = db.Column(db.String(64), index=True)
     is_locally_disabled = db.Column(db.Boolean, default=False, nullable=False)
 
@@ -106,6 +107,7 @@ class Student(db.Model):
         return {
             "id": self.id,
             "student_no": self.student_no,
+            "enrollment_student_no": self.enrollment_student_no,
             "registration_no": self.registration_no,
             "name": self.name,
             "class_id": self.class_id,

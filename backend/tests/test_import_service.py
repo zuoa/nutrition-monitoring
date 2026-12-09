@@ -151,6 +151,58 @@ class ConsumptionImportServiceTests(unittest.TestCase):
         self.assertEqual(record.channel_id, "CH1")
         self.assertIsNotNone(record.student_id)
 
+    def test_import_enrollment_header_uses_enrollment_number_only_and_keeps_wallet_dedup(self):
+        student_a = Student(student_no="100", enrollment_student_no="00200", name="甲")
+        student_b = Student(student_no="00200", card_no="00300", name="乙")
+        student_c = Student(student_no="00300", name="丙")
+        db.session.add_all([student_a, student_b, student_c])
+        db.session.commit()
+        content = (
+            "入学学号,学号,姓名,交易金额,钱包流水号,交易时间,通道\n"
+            "00200,00200,甲原名,-7,3794,2026/03/24 06:12:20,CH1\n"
+            "00300,00300,来源姓名,-8,3794,2026/03/24 06:13:20,CH1\n"
+        ).encode("gbk")
+        svc = ConsumptionImportService()
+
+        mapping = svc.preview(content, "csv")["suggested_mapping"]
+        self.assertEqual(mapping["enrollment_student_no"], "入学学号")
+        self.assertNotIn("student_id", mapping)
+        first = svc.import_file(content, "csv", "enrollment")
+        second = svc.import_file(content, "csv", "enrollment-repeat", mapping)
+
+        self.assertEqual((first["imported"], first["skipped_duplicates"], first["errors"]), (2, 0, []))
+        self.assertEqual((second["imported"], second["skipped_duplicates"], second["errors"]), (0, 2, []))
+        linked, missing = ConsumptionRecord.query.order_by(ConsumptionRecord.student_no).all()
+        self.assertEqual((linked.student_id, linked.student_no, linked.student_name), (student_a.id, "00200", "甲原名"))
+        self.assertEqual((missing.student_id, missing.student_no, missing.student_name), (None, "00300", "来源姓名"))
+        self.assertEqual(linked.transaction_id, "wallet:00200:3794")
+        self.assertEqual(missing.transaction_id, "wallet:00300:3794")
+
+    def test_legacy_import_links_unique_school_or_card_number_only(self):
+        student_a = Student(student_no="100", card_no="100", name="甲")
+        student_b = Student(student_no="200", enrollment_student_no="100", card_no="card", name="乙")
+        student_c = Student(student_no="300", card_no="shared", name="丙")
+        student_d = Student(student_no="400", card_no="shared", name="丁")
+        student_e = Student(student_no="500", card_no="300", name="戊")
+        db.session.add_all([student_a, student_b, student_c, student_d, student_e])
+        db.session.commit()
+        content = (
+            "学号,姓名,交易金额,流水号,交易时间,通道\n"
+            "100,现学号,-7,tx1,2026/03/24 06:12:20,CH1\n"
+            "card,卡号,-8,tx2,2026/03/24 06:13:20,CH1\n"
+            "shared,重复卡号,-9,tx3,2026/03/24 06:14:20,CH1\n"
+            "300,学号卡号冲突,-10,tx4,2026/03/24 06:15:20,CH1\n"
+        ).encode("gbk")
+
+        result = ConsumptionImportService().import_file(content, "csv", "legacy")
+
+        self.assertEqual((result["imported"], result["errors"]), (4, []))
+        school_no, card_no, duplicate_card, mixed = ConsumptionRecord.query.order_by(ConsumptionRecord.transaction_id).all()
+        self.assertEqual(school_no.student_id, student_a.id)
+        self.assertEqual(card_no.student_id, student_b.id)
+        self.assertEqual((duplicate_card.student_id, duplicate_card.student_no, duplicate_card.student_name), (None, "shared", "重复卡号"))
+        self.assertIsNone(mixed.student_id)
+
     def test_import_file_preserves_channel_text_after_trimming_whitespace(self):
         content = (
             "帐号,姓名,交易金额,钱包流水号,交易时间,交易地点\n"
