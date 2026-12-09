@@ -235,6 +235,11 @@ export type ConsumptionImportMapping = Partial<Record<
   string
 >>
 
+export interface ConsumptionRawField {
+  column: string
+  value: string | null
+}
+
 export const consumptionApi = {
   importSettings: () =>
     client.get<any>('/v1/consumption/import-settings'),
@@ -261,6 +266,11 @@ export const consumptionApi = {
     client.get<any>('/v1/consumption/records', { params }),
   record: (id: number) =>
     client.get<any>(`/v1/consumption/records/${id}`),
+  recordRaw: (id: number, signal?: AbortSignal) =>
+    client.get<{ data: { fields: ConsumptionRawField[] } }>(`/v1/consumption/records/${id}/raw`, {
+      signal,
+      headers: { 'X-Silent-Error': '1' },
+    }),
   recordBatches: (params?: Record<string, any>) =>
     client.get<any>('/v1/consumption/records/batches', { params }),
   deleteRecord: (id: number) =>

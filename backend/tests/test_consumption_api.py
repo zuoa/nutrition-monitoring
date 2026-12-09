@@ -142,7 +142,8 @@ class ConsumptionApiTests(unittest.TestCase):
         self.admin_id = admin.id
 
     def tearDown(self):
-        db.session.rollback()
+        # The class shares an app context; don't keep ORM identities across tests.
+        db.session.remove()
 
     def _auth_headers(self) -> dict[str, str]:
         token = generate_token(self.admin_id, RoleEnum.admin.value)
@@ -416,10 +417,10 @@ class ConsumptionApiTests(unittest.TestCase):
             ["tx-duplicate-match-record", "tx-page-unmatched-record"],
         )
 
-    def test_import_uses_time_based_batch_id(self):
+    def test_import_uses_time_based_batch_id_and_retains_raw_fields(self):
         content = (
-            "学号,学生姓名,消费时间,消费金额,流水号,交易地点\n"
-            "230501,张三,2026-03-31 12:05:30,12.50,TX202603310001,1\n"
+            "学号,学生姓名,消费时间,消费金额,流水号,交易地点,AccNum,RecTime\n"
+            "230501,张三,2026-03-31 12:05:30,12.50,TX202603310001,1,000123,原回执时间\n"
         ).encode("gbk")
 
         fake_matching = types.ModuleType("app.tasks.matching")
@@ -439,9 +440,21 @@ class ConsumptionApiTests(unittest.TestCase):
         self.assertEqual(payload["code"], 0)
         batch_id = payload["data"]["batch_id"]
         self.assertRegex(batch_id, r"^\d{17}$")
-        self.assertEqual(ConsumptionRecord.query.one().import_batch, batch_id)
-        self.assertEqual(ConsumptionRecord.query.one().channel_id, "1")
+        record = ConsumptionRecord.query.one()
+        self.assertEqual(record.import_batch, batch_id)
+        self.assertEqual(record.channel_id, "1")
         delay_mock.assert_called_once_with(batch_id)
+
+        record_url = f"/api/v1/consumption/records/{record.id}"
+        raw = self.client.get(f"{record_url}/raw", headers=self._auth_headers())
+        self.assertEqual(raw.status_code, 200)
+        self.assertEqual(raw.get_json()["data"]["fields"][-2:], [
+            {"column": "AccNum", "value": "000123"},
+            {"column": "RecTime", "value": "原回执时间"},
+        ])
+        detail = self.client.get(record_url, headers=self._auth_headers()).get_json()["data"]["record"]
+        self.assertIsNone(detail["rec_time"])
+        self.assertNotIn("source_payload", detail)
 
     def test_import_accepts_explicit_enrollment_mapping_for_generic_number_header(self):
         student_a = Student(student_no="100", enrollment_student_no="00200", name="甲")
@@ -890,6 +903,53 @@ class ConsumptionApiTests(unittest.TestCase):
         self.assertEqual(item["source_record_id"], "1001")
         self.assertEqual(item["rec_time"], "2026-03-31T12:00:03")
         self.assertNotIn("source_payload", item)
+
+    def test_raw_record_reads_ztk_fields_only_for_admin(self):
+        record = ConsumptionRecord(
+            transaction_time=datetime(2026, 3, 31, 12, 0), amount=12.0,
+            transaction_id="ztk:PaymentBooks:1001", channel_id="10", source_system="ztk_plus",
+            source_payload={"AccNum": 9007199254740993, "CardCode": "000123", "MonDBCurr": None, "RecTime": "2026-03-31T12:00:03"},
+        )
+        teacher = User(username="teacher", name="教师", role=RoleEnum.teacher, is_active=True)
+        db.session.add_all([record, teacher])
+        db.session.commit()
+        url = f"/api/v1/consumption/records/{record.id}"
+        teacher_token = generate_token(teacher.id, teacher.role.value)
+        teacher_headers = {"Authorization": f"Bearer {teacher_token}"}
+
+        self.assertEqual(self.client.get(f"{url}/raw").status_code, 401)
+        self.assertEqual(self.client.get(f"{url}/raw", headers=teacher_headers).status_code, 403)
+        detail = self.client.get(url, headers=teacher_headers)
+        self.assertEqual(detail.status_code, 200)
+        item = detail.get_json()["data"]["record"]
+        self.assertEqual(item["rec_time"], "2026-03-31T12:00:03")
+        self.assertNotIn("source_payload", item)
+        self.assertNotIn("AccNum", detail.get_data(as_text=True))
+
+        raw = self.client.get(f"{url}/raw", headers=self._auth_headers())
+        self.assertEqual(raw.status_code, 200)
+        self.assertEqual(raw.headers["Cache-Control"], "no-store")
+        self.assertEqual({field["column"]: field["value"] for field in raw.get_json()["data"]["fields"]}, {
+            "AccNum": "9007199254740993", "CardCode": "000123", "MonDBCurr": None, "RecTime": "2026-03-31T12:00:03",
+        })
+        self.assertEqual(record.source_payload["AccNum"], 9007199254740993)
+
+    def test_raw_record_returns_empty_for_legacy_data_and_obeys_location_filter(self):
+        self.app.config[ENABLED_TRANSACTION_LOCATION_IDS_KEY] = ["10"]
+        legacy = ConsumptionRecord(
+            transaction_time=datetime(2026, 3, 31, 12, 0), amount=12.0, transaction_id="tx-legacy", channel_id="10",
+        )
+        disabled = ConsumptionRecord(
+            transaction_time=datetime(2026, 3, 31, 12, 0), amount=12.0, transaction_id="tx-disabled", channel_id="20",
+            source_payload={"AccNum": 80000001},
+        )
+        db.session.add_all([legacy, disabled])
+        db.session.commit()
+
+        result = self.client.get(f"/api/v1/consumption/records/{legacy.id}/raw", headers=self._auth_headers())
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.get_json()["data"]["fields"], [])
+        self.assertEqual(self.client.get(f"/api/v1/consumption/records/{disabled.id}/raw", headers=self._auth_headers()).status_code, 404)
 
     def test_get_record_returns_same_minute_time_calibration(self):
         record = ConsumptionRecord(

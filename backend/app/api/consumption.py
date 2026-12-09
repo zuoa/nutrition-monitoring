@@ -699,6 +699,28 @@ def get_record(record_id):
     })
 
 
+@bp.get("/records/<int:record_id>/raw")
+@role_required("admin")
+def get_record_raw(record_id):
+    record = apply_enabled_transaction_location_filter(
+        ConsumptionRecord.query
+    ).filter(ConsumptionRecord.id == record_id).first_or_404()
+    source_payload = record.source_payload or {}
+    fields = source_payload.get("file_columns", source_payload.items())
+    response = api_ok({
+        "fields": [
+            {
+                "column": column,
+                # Keep large ZTK numeric IDs exact when displayed in JavaScript.
+                "value": value if isinstance(value, str) or value is None else json.dumps(value, ensure_ascii=False),
+            }
+            for column, value in fields
+        ],
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.route("/records/<int:record_id>", methods=["DELETE"])
 @role_required("admin")
 def delete_record(record_id):

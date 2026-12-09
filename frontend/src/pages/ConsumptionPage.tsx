@@ -18,8 +18,10 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { consumptionApi, type ConsumptionImportMapping } from '@/api/client'
+import { consumptionApi, type ConsumptionImportMapping, type ConsumptionRawField } from '@/api/client'
+import { ConsumptionStudentRelinkDialog } from '@/components/ConsumptionStudentRelinkDialog'
 import { DataPagination } from '@/components/ui/DataPagination'
+import { useAuth } from '@/contexts/AuthContext'
 import { useUrlPage } from '@/hooks/useUrlPage'
 import { cn, fmtDateTime } from '@/lib/utils'
 import type { ConsumptionRecord, ConsumptionRecordDetail } from '@/types'
@@ -131,16 +133,82 @@ const formatSampleDistance = (value?: number | null) => {
   return value < 1 ? `${value.toFixed(3)} 秒` : `${value.toFixed(1)} 秒`
 }
 
+type RecordDetailView = 'calibration' | 'raw'
+const RECORD_DETAIL_VIEWS = [
+  { id: 'calibration', label: '记录及时差' },
+  { id: 'raw', label: '查看原始数据' },
+] as const
+
+function RecordRawData({ recordId }: { recordId: number }) {
+  const [fields, setFields] = useState<ConsumptionRawField[] | null>(null)
+  const [error, setError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    void consumptionApi.recordRaw(recordId, signal).then(({ data }) => {
+      if (!signal.aborted) setFields(data.data.fields)
+    }).catch(() => {
+      if (!signal.aborted) setError(true)
+    })
+    return () => controller.abort()
+  }, [recordId, attempt])
+
+  if (error) {
+    return (
+      <div className="rounded-xl border border-health-red/25 bg-health-red/5 p-5 text-center">
+        <p role="alert" className="text-sm">原始数据加载失败</p>
+        <button
+          type="button"
+          onClick={() => { setError(false); setAttempt(value => value + 1) }}
+          className="mt-4 rounded-lg border border-border bg-background px-3 py-2 text-sm transition-colors hover:bg-secondary"
+        >
+          重新加载
+        </button>
+      </div>
+    )
+  }
+  if (!fields) return <p role="status" className="text-sm text-muted-foreground">正在加载原始数据...</p>
+  if (!fields.length) {
+    return <p className="rounded-xl border border-border bg-secondary/30 p-4 text-sm text-muted-foreground">此记录未保存原始数据。较早导入的流水可能只保留了系统字段。</p>
+  }
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-border">
+      <table className="data-table w-full table-fixed" aria-label="消费记录原始字段">
+        <thead>
+          <tr><th scope="col" className="w-[38%]">原始字段</th><th scope="col">原始值</th></tr>
+        </thead>
+        <tbody>
+          {fields.map(({ column, value }, index) => (
+            <tr key={index}>
+              <td className="whitespace-pre-wrap break-all font-mono text-xs">{column || <span className="text-muted-foreground">（空列名）</span>}</td>
+              <td className="whitespace-pre-wrap break-all font-mono text-xs">
+                {value === '' ? <span className="text-muted-foreground">（空值）</span> : value ?? <span className="text-muted-foreground">null</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 interface RecordDetailDialogProps {
   record: ConsumptionRecord
   detail: ConsumptionRecordDetail | null
   loading: boolean
   error: string
+  isAdmin: boolean
+  initialView: RecordDetailView
   onClose: () => void
   onRetry: () => void
 }
 
-function RecordDetailDialog({ record, detail, loading, error, onClose, onRetry }: RecordDetailDialogProps) {
+function RecordDetailDialog({ record, detail, loading, error, isAdmin, initialView, onClose, onRetry }: RecordDetailDialogProps) {
+  const [view, setView] = useState(initialView)
+  const showRaw = isAdmin && view === 'raw'
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
@@ -180,8 +248,8 @@ function RecordDetailDialog({ record, detail, loading, error, onClose, onRetry }
         <header className="flex items-start justify-between gap-4 border-b border-border px-5 py-4 sm:px-6">
           <div>
             <div className="mb-1 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Clock3 className="h-3.5 w-3.5" />
-              消费记录 · 时间校准
+              {showRaw ? <FileText className="h-3.5 w-3.5" /> : <Clock3 className="h-3.5 w-3.5" />}
+              消费记录 · {showRaw ? '原始数据' : '时间校准'}
             </div>
             <h2 id="record-detail-title" className="text-lg font-semibold">
               {displayedRecord.student_name || '未关联学生'}
@@ -201,8 +269,29 @@ function RecordDetailDialog({ record, detail, loading, error, onClose, onRetry }
           </button>
         </header>
 
+        {isAdmin && (
+          <div className="border-b border-border px-5 py-3 sm:px-6">
+            <div role="group" aria-label="消费记录视图" className="inline-flex gap-1 rounded-lg bg-secondary p-1">
+              {RECORD_DETAIL_VIEWS.map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={view === id}
+                  onClick={() => setView(id)}
+                  className={cn(
+                    'rounded-md px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    view === id ? 'bg-card font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="p-5 sm:p-6">
-          {loading ? (
+          {showRaw ? <RecordRawData recordId={record.id} /> : loading ? (
             <div className="space-y-3" aria-live="polite">
               <div className="h-36 animate-pulse rounded-xl bg-secondary" />
               <div className="h-24 animate-pulse rounded-xl bg-secondary/70" />
@@ -285,6 +374,8 @@ function RecordDetailDialog({ record, detail, loading, error, onClose, onRetry }
 }
 
 export default function ConsumptionPage() {
+  const { hasRole } = useAuth()
+  const isAdmin = hasRole('admin')
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<PreviewData | null>(null)
   const [mapping, setMapping] = useState<ConsumptionImportMapping>({})
@@ -311,6 +402,7 @@ export default function ConsumptionPage() {
   const [deletingRecordId, setDeletingRecordId] = useState<number | null>(null)
   const [deletingBatch, setDeletingBatch] = useState(false)
   const [selectedRecord, setSelectedRecord] = useState<ConsumptionRecord | null>(null)
+  const [recordDetailInitialView, setRecordDetailInitialView] = useState<RecordDetailView>('calibration')
   const [recordDetail, setRecordDetail] = useState<ConsumptionRecordDetail | null>(null)
   const [recordDetailLoading, setRecordDetailLoading] = useState(false)
   const [recordDetailError, setRecordDetailError] = useState('')
@@ -548,10 +640,11 @@ export default function ConsumptionPage() {
     }
   }
 
-  const openRecordDetail = useCallback(async (record: ConsumptionRecord) => {
+  const openRecordDetail = useCallback(async (record: ConsumptionRecord, initialView: RecordDetailView = 'calibration') => {
     const requestId = detailRequestIdRef.current + 1
     detailRequestIdRef.current = requestId
     setSelectedRecord(record)
+    setRecordDetailInitialView(initialView)
     setRecordDetail(null)
     setRecordDetailError('')
     setRecordDetailLoading(true)
@@ -619,7 +712,8 @@ export default function ConsumptionPage() {
           <p className="text-sm text-muted-foreground mt-0.5">默认显示已导入记录，可按日期、学生、通道和批次筛选</p>
         </div>
 
-        <div ref={importPopoverRef} className="relative w-full self-start sm:w-auto">
+        <div ref={importPopoverRef} className="relative flex w-full flex-wrap items-center gap-2 self-start sm:w-auto sm:justify-end">
+          {isAdmin && <ConsumptionStudentRelinkDialog onApplied={() => void fetchRecords(recordFilters, recordsPage)} />}
           <button
             onClick={toggleImportPopover}
             aria-expanded={importPopoverOpen}
@@ -635,7 +729,7 @@ export default function ConsumptionPage() {
             <div
               role="dialog"
               aria-label="消费记录导入与设置"
-              className="absolute right-0 z-30 mt-2 w-[min(calc(100vw-2rem),760px)] max-h-[calc(100vh-7rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
+              className="absolute right-0 top-full z-30 mt-2 w-[min(calc(100vw-2rem),760px)] max-h-[calc(100vh-7rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
             >
               <div className="flex items-start justify-between gap-3 border-b border-border p-4">
                 <div>
@@ -1157,7 +1251,20 @@ export default function ConsumptionPage() {
                     <td className="font-mono text-xs">{record.channel_id || '--'}</td>
                     <td className="max-w-[180px] truncate font-mono text-xs">{record.transaction_id}</td>
                     <td className="max-w-[180px] truncate font-mono text-xs">{record.import_batch || '--'}</td>
-                    <td className="text-right">
+                    <td className="whitespace-nowrap text-right">
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={event => {
+                            event.stopPropagation()
+                            void openRecordDetail(record, 'raw')
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                          查看原始数据
+                        </button>
+                      )}
                       <button
                         onClick={event => {
                           event.stopPropagation()
@@ -1199,10 +1306,13 @@ export default function ConsumptionPage() {
       </div>
       {selectedRecord ? (
         <RecordDetailDialog
+          key={selectedRecord.id}
           record={selectedRecord}
           detail={recordDetail}
           loading={recordDetailLoading}
           error={recordDetailError}
+          isAdmin={isAdmin}
+          initialView={recordDetailInitialView}
           onClose={closeRecordDetail}
           onRetry={() => void openRecordDetail(selectedRecord)}
         />

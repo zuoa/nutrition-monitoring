@@ -3,8 +3,10 @@ import sys
 import types
 import unittest
 from datetime import datetime
+from io import BytesIO
 
 from flask import Flask
+from openpyxl import Workbook
 
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -150,6 +152,65 @@ class ConsumptionImportServiceTests(unittest.TestCase):
         self.assertEqual(record.transaction_id, "wallet:230502:3794")
         self.assertEqual(record.channel_id, "CH1")
         self.assertIsNotNone(record.student_id)
+
+    def test_csv_import_preserves_unmapped_columns_and_original_cell_text(self):
+        content = (
+            "帐号,交易金额,钱包流水号,交易时间,通道, AccNum ,备注,备注,\n"
+            "000123,-7.00,003794,2026/03/24 06:12:20,CH1,000045,NA,\"  值,原文  \",\n"
+        ).encode("gbk")
+        svc = ConsumptionImportService()
+
+        preview = svc.preview(content, "csv")
+        result = svc.import_file(content, "csv", "raw-csv", preview["suggested_mapping"])
+
+        self.assertIn("AccNum", preview["columns"])
+        self.assertEqual(preview["preview_rows"][0]["备注"], "")
+        self.assertEqual((result["imported"], result["errors"]), (1, []))
+        record = ConsumptionRecord.query.one()
+        self.assertEqual((record.transaction_id, record.student_no), ("wallet:000123:003794", "000123"))
+        self.assertEqual(record.source_payload["file_columns"], [
+            ["帐号", "000123"], ["交易金额", "-7.00"], ["钱包流水号", "003794"],
+            ["交易时间", "2026/03/24 06:12:20"], ["通道", "CH1"], [" AccNum ", "000045"],
+            ["备注", "NA"], ["备注", "  值,原文  "], ["", ""],
+        ])
+
+    def test_csv_import_preserves_values_when_header_has_fewer_fields(self):
+        content = (
+            "标记,学号,消费时间,金额,流水号,通道\n"
+            "旧导出,保留,001234,2026-09-02 12:00:00,10,csv-extra,CH1\n"
+        ).encode("gbk")
+
+        result = ConsumptionImportService().import_file(content, "csv", "raw-extra-field")
+
+        self.assertEqual((result["imported"], result["errors"]), (1, []))
+        record = ConsumptionRecord.query.one()
+        self.assertEqual((record.student_no, record.transaction_id, record.channel_id), ("001234", "csv-extra", "CH1"))
+        self.assertEqual(record.source_payload["file_columns"], [
+            ["标记", "旧导出"], ["学号", "保留"], ["消费时间", "001234"], ["金额", "2026-09-02 12:00:00"],
+            ["流水号", "10"], ["通道", "csv-extra"], ["", "CH1"],
+        ])
+
+    def test_excel_import_preserves_cell_values_for_each_imported_row(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["学号", "消费金额", "流水号", "消费时间", "通道", "AccNum", "额外字段", "空列"])
+        sheet.append(["000123", -7.5, "00001", datetime(2026, 3, 24, 6, 12), "CH1", "000045", "NULL", None])
+        sheet.append([])
+        sheet.append(["000124", -8, "00002", datetime(2026, 3, 24, 6, 13), "CH1", "000046", "原值", None])
+        workbook_bytes = BytesIO()
+        workbook.save(workbook_bytes)
+
+        result = ConsumptionImportService().import_file(workbook_bytes.getvalue(), "xlsx", "raw-xlsx")
+
+        self.assertEqual((result["imported"], result["errors"]), (2, [{"row": 3, "error": "必填字段缺失"}]))
+        first, second = ConsumptionRecord.query.order_by(ConsumptionRecord.transaction_id).all()
+        self.assertEqual((first.transaction_id, second.transaction_id), ("00001", "00002"))
+        self.assertEqual(first.source_payload["file_columns"], [
+            ["学号", "000123"], ["消费金额", "-7.5"], ["流水号", "00001"],
+            ["消费时间", "2026-03-24 06:12:00"], ["通道", "CH1"],
+            ["AccNum", "000045"], ["额外字段", "NULL"], ["空列", ""],
+        ])
+        self.assertEqual(second.source_payload["file_columns"][5:], [["AccNum", "000046"], ["额外字段", "原值"], ["空列", ""]])
 
     def test_import_enrollment_header_uses_enrollment_number_only_and_keeps_wallet_dedup(self):
         student_a = Student(student_no="100", enrollment_student_no="00200", name="甲")

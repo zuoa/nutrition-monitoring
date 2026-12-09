@@ -179,8 +179,8 @@ def _group_projection_logs(logs_by_student, start, end, gains):
 
 
 class NutritionService:
-    def compute_daily_log(self, student_id: int, log_date: date) -> NutritionLog:
-        """Compute and persist daily nutrition log for a student."""
+    def compute_daily_log(self, student_id: int, log_date: date, *, commit: bool = True) -> NutritionLog:
+        """Compute a student's daily nutrition log in the current session."""
         matches = MatchResult.query.options(joinedload(MatchResult.image), joinedload(MatchResult.consumption_record)).filter(
             MatchResult.student_id == student_id, MatchResult.match_date == log_date,
             MatchResult.status.in_([MatchStatusEnum.matched, MatchStatusEnum.confirmed]),
@@ -198,7 +198,8 @@ class NutritionService:
         log.nutrient_totals = snapshot.nutrient_totals
         log.meal_count = snapshot.meal_count
         log.dish_ids = snapshot.dish_ids
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return log
 
     def generate_personal_report(

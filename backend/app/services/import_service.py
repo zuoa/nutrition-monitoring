@@ -98,7 +98,7 @@ def normalize_allowed_transaction_locations(value: object) -> list[str]:
 
 class ConsumptionImportService:
     def preview(self, content: bytes, ext: str) -> dict:
-        df = self._read_file(content, ext)
+        df, _ = self._read_file(content, ext)
         return {
             "columns": list(df.columns),
             "preview_rows": df.head(10).fillna("").to_dict(orient="records"),
@@ -114,7 +114,10 @@ class ConsumptionImportService:
         field_mapping: dict = None,
         allowed_locations: list[str] | None = None,
     ) -> dict:
-        df = self._read_file(content, ext)
+        df, source_rows = self._read_file(content, ext, include_source_rows=True)
+        assert source_rows is not None
+        source_rows.fillna("", inplace=True)  # e.g. an Excel error cell has no parsed value
+        source_columns = source_rows.iloc[0].tolist() if not source_rows.empty else []
         mapping = field_mapping or self._suggest_mapping(list(df.columns))
         use_enrollment_no = bool(mapping.get("enrollment_student_no"))
         if use_enrollment_no and mapping.get("student_id"):
@@ -133,8 +136,8 @@ class ConsumptionImportService:
         skipped_dup = 0
         skipped_by_location = 0
 
-        for idx, row in df.iterrows():
-            row_num = idx + 2  # 1-indexed + header
+        for position, (_, row) in enumerate(df.iterrows()):
+            row_num = position + 2  # 1-indexed + header
             try:
                 mapped_row = self._map_row(row, mapping, batch_id)
                 if mapped_row is None:
@@ -168,6 +171,9 @@ class ConsumptionImportService:
                     record.student_id = students[0].id
                     record.student_name = record.student_name or students[0].name
 
+                record.source_payload = {
+                    "file_columns": list(zip(source_columns, source_rows.iloc[position + 1].tolist())),
+                }
                 db.session.add(record)
                 imported += 1
             except Exception as e:
@@ -185,7 +191,13 @@ class ConsumptionImportService:
             "total_rows": len(df),
         }
 
-    def _read_file(self, content: bytes, ext: str) -> pd.DataFrame:
+    def _read_file(
+        self, content: bytes, ext: str, *, include_source_rows: bool = False
+    ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+        # Parse the header as data to keep duplicate, blank, and untrimmed column names.
+        # The mapping frame keeps pandas' existing missing-value and header handling.
+        source_options = {"header": None, "keep_default_na": False}
+        source_rows = None
         if ext == "csv":
             detected = chardet.detect(content)
             candidates = [
@@ -212,10 +224,17 @@ class ConsumptionImportService:
                     last_error = exc
             else:
                 raise last_error or UnicodeDecodeError("utf-8", content, 0, 1, "无法解析 CSV 编码")
+            if include_source_rows:
+                # Pandas may put extra CSV fields in an implicit index when the header is shorter.
+                field_count = len(df.columns) + (0 if isinstance(df.index, pd.RangeIndex) else df.index.nlevels)
+                source_rows = pd.read_csv(io.BytesIO(content), encoding=encoding, dtype=str, names=range(field_count), **source_options)
         else:
-            df = pd.read_excel(io.BytesIO(content), dtype=str)
+            with pd.ExcelFile(io.BytesIO(content)) as workbook:
+                df = workbook.parse(dtype=str)
+                if include_source_rows:
+                    source_rows = workbook.parse(dtype=str, **source_options)
         df.columns = [str(c).strip() for c in df.columns]
-        return df
+        return df, source_rows
 
     def _suggest_mapping(self, columns: list[str]) -> dict:
         mapping = {}

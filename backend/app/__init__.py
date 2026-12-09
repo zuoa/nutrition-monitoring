@@ -40,6 +40,7 @@ def create_app(config_class=None):
     from app.api.menus import bp as menus_bp
     from app.api.analysis import bp as analysis_bp
     from app.api.consumption import bp as consumption_bp
+    from app.api.consumption_student_relink import bp as consumption_student_relink_bp
     from app.api.reports import bp as reports_bp
     from app.api.sync import bp as sync_bp
     from app.api.admin import bp as admin_bp
@@ -56,6 +57,7 @@ def create_app(config_class=None):
     app.register_blueprint(menus_bp, url_prefix="/api/v1/menus")
     app.register_blueprint(analysis_bp, url_prefix="/api/v1/analysis")
     app.register_blueprint(consumption_bp, url_prefix="/api/v1/consumption")
+    app.register_blueprint(consumption_student_relink_bp, url_prefix="/api/v1/consumption/student-relink")
     app.register_blueprint(reports_bp, url_prefix="/api/v1/reports")
     app.register_blueprint(sync_bp, url_prefix="/api/v1/sync")
     app.register_blueprint(admin_bp, url_prefix="/api/v1/admin")

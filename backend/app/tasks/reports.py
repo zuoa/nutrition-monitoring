@@ -256,7 +256,7 @@ def _existing_report(report_type: str, target_id: int, period_start: date, perio
 
 
 def _save_report(report: Report | None, report_type: str, target_id: int,
-                 period_start: date, period_end: date, content: dict, summary: str) -> Report:
+                 period_start: date, period_end: date, content: dict, summary: str, *, reset_push=True) -> Report:
     from flask import current_app
     from app.services.report_advice import build_advice_snapshot
     from app.services.runtime_config import get_effective_config
@@ -273,20 +273,21 @@ def _save_report(report: Report | None, report_type: str, target_id: int,
         db.session.add(report)
     report.content = content
     report.summary = summary
-    report.created_at = datetime.now(timezone.utc)
-    report.push_status = "pending"
-    report.pushed_at = None
-    report.push_retry_count = 0
+    if reset_push:
+        report.created_at = datetime.now(timezone.utc)
+        report.push_status = "pending"
+        report.pushed_at = None
+        report.push_retry_count = 0
     return report
 
 
-def _prepare_personal_report(report, report_type, student_id, period_start, period_end):
+def _prepare_personal_report(report, report_type, student_id, period_start, period_end, *, reset_push=True):
     from app.services.nutrition_service import NutritionService
 
     content = NutritionService().generate_personal_report(student_id, period_start, period_end)
     if not content:
         raise ValueError("学生不存在，无法生成个人报告")
-    return _save_report(report, report_type, student_id, period_start, period_end, content, _summarize_personal(content))
+    return _save_report(report, report_type, student_id, period_start, period_end, content, _summarize_personal(content), reset_push=reset_push)
 
 
 @celery.task(name="app.tasks.reports.generate_personal_report")
