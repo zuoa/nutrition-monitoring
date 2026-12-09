@@ -489,7 +489,15 @@ class ConsumptionApiTests(unittest.TestCase):
             event_key="sport-1", version="1", school_id="1", product_type=1, sport_type=1, mode=1,
             person_id="00200", start_time=int(moment.timestamp() * 1000), score=42, raw_result={},
         )
-        db.session.add_all([linked, unlinked, image, sport])
+        enrollment_sport = SportRecord(
+            event_key="sport-2", version="1", school_id="1", product_type=1, sport_type=1, mode=1,
+            person_id="00200", person_id_type="enrollment_student_no", start_time=int(moment.timestamp() * 1000), score=43, raw_result={},
+        )
+        unlinked_sport = SportRecord(
+            event_key="sport-3", version="1", school_id="1", product_type=1, sport_type=1, mode=1,
+            person_id="00100", person_id_type="enrollment_student_no", start_time=int(moment.timestamp() * 1000), score=44, raw_result={},
+        )
+        db.session.add_all([linked, unlinked, image, sport, enrollment_sport, unlinked_sport])
         db.session.flush()
         db.session.add_all([
             MatchResult(consumption_record_id=unlinked.id, image_id=image.id, status=MatchStatusEnum.matched),
@@ -511,6 +519,9 @@ class ConsumptionApiTests(unittest.TestCase):
                 self.assertEqual(unlinked_row[:3], ("00200", "档案外姓名", None))
                 self.assertEqual(unlinked_row[-1], "00200")
                 self.assertEqual(list(workbook["识别菜品"].values)[1][:3], ("00200", "档案外姓名", None))
+                self.assertCountEqual([row[:3] for row in list(workbook["运动记录"].values)[1:]], [
+                    ("00100", "甲", "甲班"), ("00200", "乙", "乙班"), ("00100", None, None),
+                ])
             finally:
                 workbook.close()
 
@@ -519,9 +530,14 @@ class ConsumptionApiTests(unittest.TestCase):
             try:
                 self.assertEqual(len(list(workbook["消费流水"].values)), 1)
                 self.assertEqual(len(list(workbook["识别菜品"].values)), 1)
-                self.assertEqual(list(workbook["运动记录"].values)[1][:3], ("00200", "乙", "乙班"))
+                self.assertEqual([row[:3] for row in list(workbook["运动记录"].values)[1:]], [("00200", "乙", "乙班")])
             finally:
                 workbook.close()
+        workbook = export("00100")
+        try:
+            self.assertEqual([row[:3] for row in list(workbook["运动记录"].values)[1:]], [("00100", "甲", "甲班")])
+        finally:
+            workbook.close()
 
     def test_db_sync_status_returns_state(self):
         self.app.config.update(

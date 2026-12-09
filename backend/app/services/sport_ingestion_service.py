@@ -17,6 +17,7 @@ from app import db
 from app.models.sport import SportFile, SportRecord
 from app.modules.students.services.student_measurement_service import BMI_SPORT_TYPE, sync_student_measurements
 from app.services.runtime_config import get_effective_config
+from config import SPORTS_PUSH_STUDENT_NUMBER_TYPES
 
 
 SPORT_UNITS = {
@@ -67,6 +68,11 @@ def _string(data, key, max_length, allow_empty=False):
     if not isinstance(value, str) or len(value) > max_length or (not allow_empty and not value.strip()) or "\x00" in value:
         raise SportIngestionError(f"{key} 必须是{'可为空的' if allow_empty else '非空'}字符串，长度不超过 {max_length}")
     return value
+
+
+def sports_student_number_type(config):
+    value = config.get("SPORTS_PUSH_STUDENT_NUMBER_TYPE", "student_no")
+    return value if value in SPORTS_PUSH_STUDENT_NUMBER_TYPES else None
 
 
 def normalize_school_ids(value):
@@ -129,7 +135,11 @@ def validate_results(payload):
     if payload.get("version") != "v1.1":
         raise SportIngestionError("运动数据 version 必须为 v1.1")
     school_id = _string(payload, "school_id", SCHOOL_ID_MAX_LENGTH)
-    allowed = normalize_school_ids(get_effective_config(current_app.config).get("SPORTS_PUSH_ALLOWED_SCHOOL_IDS", []))
+    config = get_effective_config(current_app.config)
+    person_id_type = sports_student_number_type(config)
+    if person_id_type is None:
+        raise SportIngestionError("体育推送学号类型配置无效", 503)
+    allowed = normalize_school_ids(config.get("SPORTS_PUSH_ALLOWED_SCHOOL_IDS", []))
     if allowed and school_id not in allowed:
         raise SportIngestionError("school_id 未获授权", 403)
     product_type = _number(payload, "product_type", integer=True, minimum=1, maximum=3)
@@ -171,7 +181,7 @@ def validate_results(payload):
             records.append({
                 "event_key": _digest(key), "version": "v1.1", "school_id": school_id,
                 "product_type": product_type, "sport_type": sport_type, "mode": mode,
-                "person_id": person_id, "start_time": start_time, "score": score,
+                "person_id": person_id, "person_id_type": person_id_type, "start_time": start_time, "score": score,
                 "score_unit": SPORT_UNITS.get(sport_type), "all_time": result.get("all_time"),
                 "video_file_id": result.get("video_file_id"), "face_file_id": result.get("face_file_id"),
                 "raw_result": result, "received_at": datetime.now(timezone.utc),
@@ -186,9 +196,10 @@ def ingest_results(payload):
     # Sort lock acquisition order across overlapping concurrent batches.
     for values in sorted(records, key=lambda item: item["event_key"]):
         statement = _insert(SportRecord).values(**values)
+        # Redeployments and retries must not reinterpret the original person_id.
         db.session.execute(statement.on_conflict_do_update(
             index_elements=["event_key"],
-            set_={key: statement.excluded[key] for key in values if key != "event_key"},
+            set_={key: statement.excluded[key] for key in values if key not in {"event_key", "person_id_type"}},
         ))
     bmi_student_nos = {record["person_id"] for record in records if record["sport_type"] == BMI_SPORT_TYPE and record["person_id"]}
     if bmi_student_nos:

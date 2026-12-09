@@ -550,9 +550,11 @@ export interface SportsMeta {
   modes: Array<{ id: number; name: string }>
 }
 
+export type SportsStudentNumberType = 'student_no' | 'enrollment_student_no'
+
 export const sportsApi = {
-  config: () => client.get<{ data: { school_ids: string[]; check_string_configured: boolean } }>('/v1/sports/config'),
-  saveConfig: (data: { school_ids?: string[]; check_string?: string }) => client.put('/v1/sports/config', data),
+  config: () => client.get<{ data: { school_ids: string[]; check_string_configured: boolean; student_number_type: SportsStudentNumberType | null } }>('/v1/sports/config'),
+  saveConfig: (data: { school_ids?: string[]; check_string?: string; student_number_type?: SportsStudentNumberType }) => client.put('/v1/sports/config', data),
   meta: () => client.get<{ data: SportsMeta }>('/v1/sports/meta'),
   records: (params: Record<string, string | number>, signal: AbortSignal) =>
     client.get<{ data: { items: SportRecord[]; total: number; total_pages: number } }>('/v1/sports/records', { params, signal }),

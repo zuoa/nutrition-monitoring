@@ -9,10 +9,11 @@ from sqlalchemy.orm import contains_eager, joinedload
 from app.models import SportRecord, Student
 from app.services.runtime_config import get_effective_config, persist_runtime_overrides
 from app.services.sport_ingestion_service import (
-    PRODUCT_NAMES, SCHOOL_ID_MAX_LENGTH, SPORT_NAMES, normalize_school_ids,
+    PRODUCT_NAMES, SCHOOL_ID_MAX_LENGTH, SPORT_NAMES, normalize_school_ids, sports_student_number_type,
 )
 from app.utils.jwt_utils import api_error, api_ok, role_required
 from app.utils.pagination import paginate, paginated_response
+from config import SPORTS_PUSH_STUDENT_NUMBER_TYPES
 
 bp = Blueprint("sports", __name__)
 
@@ -39,6 +40,7 @@ def get_config():
     return api_ok({
         "school_ids": normalize_school_ids(cfg.get("SPORTS_PUSH_ALLOWED_SCHOOL_IDS", [])),
         "check_string_configured": bool(cfg.get("SPORTS_PUSH_CHECK_STRING")),
+        "student_number_type": sports_student_number_type(cfg),
     })
 
 
@@ -77,6 +79,11 @@ def update_config():
             return api_error("check_string 长度不能超过 1024")
         else:
             updates["SPORTS_PUSH_CHECK_STRING"] = value
+    if "student_number_type" in data:
+        value = data["student_number_type"]
+        if value not in SPORTS_PUSH_STUDENT_NUMBER_TYPES:
+            return api_error("student_number_type 必须为 student_no 或 enrollment_student_no")
+        updates["SPORTS_PUSH_STUDENT_NUMBER_TYPE"] = value
     if not updates:
         return api_error("没有可更新的配置项")
     persist_runtime_overrides(current_app.config, updates)

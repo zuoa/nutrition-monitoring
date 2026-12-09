@@ -1,13 +1,14 @@
 """Sports settings must affect callbacks and browsing must stay admin-only."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
-from test_external_sports import app, headers, payload, PREFIX
+from test_external_sports import app, headers, payload, PREFIX, START_TIME
 from app import db
 from app.api.sports import bp
-from app.models import RoleEnum, Student, User
+from app.models import RoleEnum, SportRecord, Student, User
+from app.services.report_health import period_health_context
 from app.services.runtime_config import get_effective_config, persist_runtime_overrides
 from app.utils.jwt_utils import generate_token
 
@@ -33,7 +34,7 @@ def test_config_persists_and_changes_signature_and_school(managed, app):
                           json={"school_ids": [" new-school "], "check_string": "  new-secret  "})
     assert response.status_code == 200
     config = client.get("/api/v1/sports/config", headers=auth).json["data"]
-    assert config == {"school_ids": ["new-school"], "check_string_configured": True}
+    assert config == {"school_ids": ["new-school"], "check_string_configured": True, "student_number_type": "student_no"}
     # Base app config remains unchanged, as it would be in another worker.
     assert app.config["SPORTS_PUSH_CHECK_STRING"] != "new-secret"
     assert client.post(PREFIX + "/results", headers=headers(), json=payload()).status_code == 401
@@ -84,11 +85,64 @@ def test_concurrent_persists_do_not_lose_keys(managed, app):
 
 @pytest.mark.parametrize("body", [
     {"school_ids": "school-1"}, {"school_ids": [12]}, {"school_ids": ["x" * 129]},
-    {"check_string": None}, {"check_string": 12}, {"check_string": "x" * 1025}, [], {},
+    {"check_string": None}, {"check_string": 12}, {"check_string": "x" * 1025},
+    {"student_number_type": None}, {"student_number_type": "card_no"}, {"student_number_type": []}, [], {},
 ])
 def test_invalid_config(managed, body):
     client, auth, _ = managed
     assert client.put("/api/v1/sports/config", headers=auth, json=body).status_code == 400
+
+
+def test_new_pushes_follow_setting_without_reinterpreting_old_events(managed):
+    client, auth, _ = managed
+    enrollment_owner = Student(student_no="020815", enrollment_student_no="000123", name="入学号归属")
+    current_owner = Student(student_no="000123", name="现学号归属")
+    no_enrollment = Student(student_no="000999", name="未登记入学号")
+    db.session.add_all([enrollment_owner, current_owner, no_enrollment])
+    db.session.commit()
+
+    def bmi(**values):
+        body = payload(**values)
+        body["sport_type"] = 10
+        assert client.post(PREFIX + "/results", headers=headers(), json=body).status_code == 200
+
+    bmi(height=155, weight=50)
+    bmi(person_id="020815", weight=56)
+    config_url = "/api/v1/sports/config"
+    assert client.put(config_url, headers=auth, json={"student_number_type": "enrollment_student_no"}).status_code == 200
+    assert client.get(config_url, headers=auth).json["data"]["student_number_type"] == "enrollment_student_no"
+    bmi(start_time=START_TIME + 2000, height=171)
+    assert (enrollment_owner.height, enrollment_owner.weight) == (171, 56)  # The weight is from a current-number event.
+    bmi(start_time=START_TIME + 1000, height=170, weight=55)
+    bmi(person_id="000999", height=181)
+    bmi(height=156, weight=50)  # Retry still updates the original event with its original number type.
+
+    assert SportRecord.query.count() == 5
+    assert (enrollment_owner.height, enrollment_owner.weight) == (171, 55)
+    assert current_owner.height == 156
+    assert no_enrollment.height is None
+    result = client.get("/api/v1/sports/records?student=入学号归属", headers=auth).json["data"]
+    assert result["total"] == 3
+    new = result["items"][0]
+    assert (new["person_id"], new["person_id_type"], new["student_name"]) == ("000123", "enrollment_student_no", "入学号归属")
+    detail = client.get(f"/api/v1/sports/records/{new['id']}", headers=auth).json["data"]
+    assert detail["student_name"] == "入学号归属"
+    assert SportRecord.query.filter_by(person_id="000999").one().student is None
+
+    day = date(2026, 9, 15)
+    reports = period_health_context([(student.id, student.id, day, day) for student in (enrollment_owner, current_owner)])
+    assert reports[enrollment_owner.id]["sports"]["measurements"]["height"]["value"] == 170  # Reports require a complete measurement.
+    assert reports[current_owner.id]["sports"]["measurements"]["height"]["value"] == 156
+
+
+def test_invalid_deployment_number_type_never_falls_back(managed, app):
+    client, auth, _ = managed
+    app.config["SPORTS_PUSH_STUDENT_NUMBER_TYPE"] = "invalid"
+    assert client.get("/api/v1/sports/config", headers=auth).json["data"]["student_number_type"] is None
+    assert client.post(PREFIX + "/results", headers=headers(), json=payload()).status_code == 503
+    assert SportRecord.query.count() == 0
+    assert client.put("/api/v1/sports/config", headers=auth, json={"student_number_type": "student_no"}).status_code == 200
+    assert client.post(PREFIX + "/results", headers=headers(), json=payload()).status_code == 200
 
 
 def test_browsing_filters_and_metrics(managed):

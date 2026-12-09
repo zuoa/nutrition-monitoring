@@ -143,6 +143,7 @@ def _load_ztk_env(name: str, default: str = "") -> str:
 
 
 DEFAULT_ZTK_ACCOUNT_NUMBER_TYPE = "student_no"
+SPORTS_PUSH_STUDENT_NUMBER_TYPES = ("student_no", "enrollment_student_no")
 
 
 def validate_ztk_account_number_type(value: str) -> str:
@@ -256,6 +257,7 @@ class Config:
     # External sport callbacks. An empty secret disables both endpoints.
     SPORTS_PUSH_CHECK_STRING = os.environ.get("SPORTS_PUSH_CHECK_STRING", "")
     SPORTS_PUSH_ALLOWED_SCHOOL_IDS = [value.strip() for value in os.environ.get("SPORTS_PUSH_ALLOWED_SCHOOL_IDS", "").split(",") if value.strip()]
+    SPORTS_PUSH_STUDENT_NUMBER_TYPE = os.environ.get("SPORTS_PUSH_STUDENT_NUMBER_TYPE", "student_no")
     SPORTS_PUSH_TIMESTAMP_TOLERANCE_SECONDS = max(0, _load_int_env("SPORTS_PUSH_TIMESTAMP_TOLERANCE_SECONDS", 300))
     SPORTS_PUSH_MAX_BATCH_SIZE = max(1, _load_int_env("SPORTS_PUSH_MAX_BATCH_SIZE", 1000))
     SPORTS_PUSH_MAX_REQUEST_BYTES = max(1, _load_int_env("SPORTS_PUSH_MAX_REQUEST_BYTES", 4 * 1024 * 1024))

@@ -316,15 +316,28 @@ def test_file_disk_and_commit_failures_return_retryable_error(app):
 
 
 def test_migration_upgrade_downgrade_and_model_parity():
-    path = Path(__file__).resolve().parents[1] / "migrations/versions/20260915_0027_add_sport_ingestion.py"
-    spec = importlib.util.spec_from_file_location("sport_migration", path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    versions = Path(__file__).resolve().parents[1] / "migrations/versions"
+
+    def load_migration(name):
+        spec = importlib.util.spec_from_file_location(name, versions / (name + ".py"))
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        return migration
+
+    migration = load_migration("20260915_0027_add_sport_ingestion")
+    number_type_migration = load_migration("20261209_0034_record_sports_student_number_type")
     engine = sa.create_engine("sqlite://")
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()
             migration.upgrade()
+            connection.exec_driver_sql(
+                "INSERT INTO sport_records (event_key, version, school_id, product_type, sport_type, mode, person_id, start_time, score, raw_result, received_at) "
+                "VALUES ('event', 'v1.1', 'school', 1, 1, 1, '000123', 1789430400123, 120, '{}', '2026-09-15 00:00:00')"
+            )
+            number_type_migration.upgrade()
+            number_type_migration.upgrade()  # Also safe when bootstrap-db already created the column.
+            assert connection.exec_driver_sql("SELECT person_id, person_id_type FROM sport_records").one() == ("000123", "student_no")
             inspector = sa.inspect(connection)
             for model in (SportRecord, SportFile):
                 table = model.__table__
@@ -334,6 +347,9 @@ def test_migration_upgrade_downgrade_and_model_parity():
                     assert columns[column.name]["nullable"] == column.nullable
                     assert str(columns[column.name]["type"]) == str(column.type)
                 assert {index["name"] for index in inspector.get_indexes(table.name)} == {index.name for index in table.indexes}
+            number_type_migration.downgrade()
+            assert "person_id_type" not in {column["name"] for column in sa.inspect(connection).get_columns("sport_records")}
+            assert connection.exec_driver_sql("SELECT person_id FROM sport_records").scalar_one() == "000123"
             migration.downgrade()
             assert not sa.inspect(connection).has_table("sport_records")
             assert not sa.inspect(connection).has_table("sport_files")

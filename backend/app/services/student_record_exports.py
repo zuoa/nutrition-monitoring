@@ -89,7 +89,7 @@ def _sport_query(start, stop):
         select(*person, record.start_time, record.sport_type, record.mode, record.score,
                record.score_unit, record.all_time, record.school_id, record.person_id, record.id, record.raw_result)
         .select_from(record)
-        .outerjoin(Student, Student.student_no == func.nullif(record.person_id, ""))
+        .outerjoin(record.student)
         .outerjoin(Class, Class.id == Student.class_id)
         .where(record.start_time >= int(start.timestamp() * 1000), record.start_time < int(stop.timestamp() * 1000))
         .order_by(person[0].nulls_last(), record.start_time, record.id)
@@ -157,8 +157,7 @@ def _populate_workbook(workbook, connection, start, stop, tz, config, student_no
     sport_overflow = []
 
     def sports():
-        query = _sport_query(start, stop)
-        for number, name, class_name, epoch, sport_type, mode, *values, record_id, raw in records(query, query.selected_columns.student_no):
+        for number, name, class_name, epoch, sport_type, mode, *values, record_id, raw in records(_sport_query(start, stop), Student.student_no):
             local = datetime.fromtimestamp(epoch / 1000, tz)
             payload = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
             if len(payload) > JSON_CHUNK_SIZE:

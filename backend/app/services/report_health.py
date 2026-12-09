@@ -115,21 +115,18 @@ def period_health_context(requests, config=None, *, include_sport_sources=False)
     periods = {row[0]: previous_report_period(row[2], row[3], row[4] if len(row) > 4 else None) for row in requests}
     ids = {row[1] for row in requests}
     students = {student.id: student for student in Student.query.filter(Student.id.in_(ids)).all()}
-    student_nos = {student.student_no for student in students.values()} - {""}
     first, last = min(value[0] for value in periods.values()), max(row[3] for row in requests)
     lower = int(datetime.combine(first, time.min, tz).timestamp() * 1000)
     upper = int(datetime.combine(last + timedelta(days=1), time.min, tz).timestamp() * 1000)
-    by_person = defaultdict(list)
+    by_student = defaultdict(list)
     if students:
-        rows = SportRecord.query.filter(SportRecord.person_id.in_(student_nos),
-                                        SportRecord.start_time >= lower, SportRecord.start_time < upper).all()
-        for record in rows:
-            by_person[record.person_id].append(record)
+        query = SportRecord.query.add_columns(Student.id).join(SportRecord.student).filter(Student.id.in_(students))
+        for record, student_id in query.filter(SportRecord.start_time >= lower, SportRecord.start_time < upper):
+            by_student[student_id].append(record)
         # Carry forward the latest available BMI measurement before the period.
         # A later measurement can never leak into an earlier report.
-        for record in SportRecord.query.filter(SportRecord.person_id.in_(student_nos),
-                                               SportRecord.sport_type == 10, SportRecord.start_time < lower).order_by(SportRecord.start_time).all():
-            by_person[record.person_id].append(record)
+        for record, student_id in query.filter(SportRecord.sport_type == 10, SportRecord.start_time < lower).order_by(SportRecord.start_time):
+            by_student[student_id].append(record)
     snapshots = {}
     for report in Report.query.filter(Report.target_id.in_({str(sid) for sid in ids}),
                                       Report.report_type.in_([ReportTypeEnum.personal_weekly, ReportTypeEnum.personal_monthly]),
@@ -142,7 +139,7 @@ def period_health_context(requests, config=None, *, include_sport_sources=False)
         old = snapshots.get((str(sid), kind, old_start, old_end))
         student = students.get(sid)
         sources = {} if include_sport_sources else None
-        sports = summarize_sports(by_person[student.student_no] if student else [], start, end, old_start, old_end, tz, sources=sources)
+        sports = summarize_sports(by_student[sid], start, end, old_start, old_end, tz, sources=sources)
         sports["activity_reference"] = activity_reference(student, end)
         result[key] = {
             "sports": sports,

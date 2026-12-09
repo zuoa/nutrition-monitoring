@@ -16,6 +16,7 @@ class SportRecord(db.Model):
     sport_type = db.Column(db.Integer, nullable=False)
     mode = db.Column(db.Integer, nullable=False)
     person_id = db.Column(db.String(64), nullable=False)
+    person_id_type = db.Column(db.String(32), nullable=False, server_default="student_no")
     start_time = db.Column(db.BigInteger, nullable=False)  # Original epoch milliseconds
     score = db.Column(db.Float, nullable=False)
     score_unit = db.Column(db.String(16))
@@ -25,10 +26,15 @@ class SportRecord(db.Model):
     raw_result = db.Column(db.JSON, nullable=False)  # Includes optional/future metrics
     received_at = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
-    # No FK: callbacks may arrive before roster sync, and unidentified persons
-    # use "". A later roster import resolves the relationship without backfilling.
+    # Use the type recorded at intake, not the current setting. A later roster
+    # import can resolve previously unknown numbers without rewriting events.
     student = db.relationship(
-        "Student", primaryjoin="and_(foreign(SportRecord.person_id) == Student.student_no, SportRecord.person_id != '')",
+        "Student",
+        primaryjoin=(
+            "and_(SportRecord.person_id != '', or_("
+            "and_(SportRecord.person_id_type == 'student_no', foreign(SportRecord.person_id) == Student.student_no), "
+            "and_(SportRecord.person_id_type == 'enrollment_student_no', foreign(SportRecord.person_id) == Student.enrollment_student_no)))"
+        ),
         viewonly=True, uselist=False,
     )
 
@@ -46,7 +52,7 @@ class SportRecord(db.Model):
             received = received.astimezone(timezone.utc) if received.tzinfo else received.replace(tzinfo=timezone.utc)
         item = {
             "id": self.id, "school_id": self.school_id, "product_type": self.product_type,
-            "sport_type": self.sport_type, "mode": self.mode, "person_id": self.person_id,
+            "sport_type": self.sport_type, "mode": self.mode, "person_id": self.person_id, "person_id_type": self.person_id_type,
             "start_time": self.start_time, "score": self.score, "score_unit": self.score_unit,
             "all_time": self.all_time, "video_file_id": self.video_file_id,
             "face_file_id": self.face_file_id, "received_at": received.isoformat() if received else None,
