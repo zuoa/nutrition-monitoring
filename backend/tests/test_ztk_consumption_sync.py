@@ -239,7 +239,7 @@ class ZtkConsumptionSyncServiceTests(unittest.TestCase):
         service, connection = self._service_with_pages([
             [{
                 "RecID": 1001,
-                "AccNum": 80000001,
+                "AccNum": Decimal("80000001.00"),
                 "CardCode": "C1001",
                 "DealTime": deal_time,
                 "RecTime": rec_time,
@@ -271,6 +271,7 @@ class ZtkConsumptionSyncServiceTests(unittest.TestCase):
         self.assertEqual(record.source_system, ZtkConsumptionSyncService.SOURCE_SYSTEM)
         self.assertEqual(record.source_record_id, "1001")
         self.assertEqual(record.source_payload["AccNum"], 80000001)
+        self.assertIs(type(record.source_payload["AccNum"]), int)
         self.assertEqual(record.source_payload["MonDeal"], -7.5)
         self.assertEqual(record.to_dict()["rec_time"], rec_time.isoformat())
         self.assertEqual(record.student_id, 1)
@@ -309,6 +310,22 @@ class ZtkConsumptionSyncServiceTests(unittest.TestCase):
         self.assertEqual(missing.transaction_id, "ztk:PaymentBooks:1002")
         self.assertIsNone(missing.student_id)
         self.assertIsNone(card.student_id)
+
+    def test_enrollment_sync_keeps_all_digits_of_decimal_account_number(self):
+        number = "9007199254740993"
+        student = Student(student_no="100", enrollment_student_no=number, name="甲")
+        db.session.add(student)
+        db.session.commit()
+        service, _ = self._service_with_pages([[
+            {"RecID": 1001, "AccNum": Decimal(number + ".000"), "DealTime": datetime(2026, 6, 8, 12), "MonDeal": -7},
+        ]])
+        service.config["ZTK_ACCOUNT_NUMBER_TYPE"] = "enrollment_student_no"
+
+        self.assertEqual(service.sync_once()["imported"], 1)
+        record = ConsumptionRecord.query.one()
+        self.assertEqual(record.student_id, student.id)
+        self.assertEqual(record.student_no, number)
+        self.assertEqual(record.source_payload["AccNum"], int(number))
 
     def test_invalid_account_number_type_blocks_sync_before_connecting(self):
         for value in ("", None, "card_no"):

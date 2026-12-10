@@ -1,4 +1,5 @@
 import logging
+import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -623,7 +624,7 @@ class ZtkConsumptionSyncService:
         transaction_time = self._localize_source_datetime(deal_time)
         amount = _to_decimal(row.get("MonDeal"))
         # Preserve the payment-books account number and store CardCode separately.
-        account_number = _normalize_text(row.get("AccNum"))
+        account_number = normalize_ztk_account_number(row.get("AccNum"))
         card_code = _normalize_text(row.get("CardCode"))
         return ConsumptionRecord(
             student_no=account_number or None,
@@ -636,7 +637,7 @@ class ZtkConsumptionSyncService:
             import_batch=batch_id,
             source_system=self.SOURCE_SYSTEM,
             source_record_id=rec_id,
-            source_payload={key: _json_safe(value) for key, value in row.items()},
+            source_payload={key: _json_safe(value, exact_number=key == "AccNum") for key, value in row.items()},
             source_synced_at=datetime.now(timezone.utc),
         )
 
@@ -670,7 +671,7 @@ class ZtkConsumptionSyncService:
         ).first()
 
     def _link_student(self, record: ConsumptionRecord, row: dict) -> None:
-        account_number = _normalize_text(row.get("AccNum"))
+        account_number = normalize_ztk_account_number(row.get("AccNum"))
         if not account_number:
             return
 
@@ -717,6 +718,21 @@ def _normalize_text(value) -> str:
     return " ".join(str(value).strip().split())
 
 
+def normalize_ztk_account_number(value: object) -> str:
+    """Canonicalize numeric AccNum values while preserving textual identifiers."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            return ""
+        return str(int(value)) if value == value.to_integral_value() else format(value, "f")
+    if isinstance(value, float):
+        # Older payloads stored Decimal as float. Large floats may have lost digits.
+        if not math.isfinite(value) or abs(value) >= 2**53:
+            return ""
+        if value.is_integer():
+            return str(int(value))
+    return _normalize_text(value) if type(value) in (str, int, float) else ""
+
+
 def _quote_table_name(value: object, config_key: str) -> str:
     raw = _normalize_text(value)
     if not raw:
@@ -761,11 +777,17 @@ def _as_source_naive_datetime(value, tz: ZoneInfo) -> datetime:
     return value.astimezone(tz).replace(tzinfo=None)
 
 
-def _json_safe(value):
+def _json_safe(value, *, exact_number: bool = False):
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, Decimal):
+        if exact_number:
+            if not value.is_finite():
+                return None
+            return int(value) if value == value.to_integral_value() else format(value, "f")
         return float(value)
+    if exact_number and isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value

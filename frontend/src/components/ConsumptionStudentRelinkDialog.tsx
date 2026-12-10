@@ -15,10 +15,16 @@ type Entry = {
   previous_students: { id: number; name: string | null; student_no: string | null }[]
   target_student: { id: number; name: string; student_no: string }
 }
+type UnmatchedDiagnostics = {
+  roster_with_enrollment_number: number
+  coverage: { field: string; populated: number; enrollment_matches: number; current_matches: number }[]
+  samples: { transaction_id: string; AccNum: string; AccountPerCode: string | null; CardCode: string | null }[]
+}
 type Preview = {
   summary: Record<'total' | 'fill' | 'conflict' | 'unmatched' | 'source_unverified' | 'unchanged', number>
   fill: Entry[]
   conflict: Entry[]
+  unmatched_diagnostics?: UnmatchedDiagnostics
   timezone: string
   preview_token: string
 }
@@ -35,6 +41,40 @@ type Job = {
 }
 
 const statusLabels: Record<Job['status'], string> = { pending: '刷新任务已提交', success: '刷新完成', failed: '刷新失败' }
+
+function UnmatchedAccountDetails({ diagnostics, allUnmatched }: { diagnostics: UnmatchedDiagnostics; allUnmatched: boolean }) {
+  return (
+    <details open={allUnmatched} className="rounded-md border border-border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">核对未匹配的账号</summary>
+      <div className="mt-3 space-y-3">
+        <p className="text-xs text-muted-foreground">
+          已填写入学学号的学生共 {diagnostics.roster_with_enrollment_number} 名。下表按本次预览的流水笔数统计，归属修正使用 AccNum 匹配入学学号。
+        </p>
+        <div className="overflow-auto rounded-md border border-border">
+          <table className="data-table min-w-[460px]" aria-label="源字段与学生档案匹配情况">
+            <thead><tr><th scope="col">原始字段</th><th scope="col">有值</th><th scope="col">匹配入学学号</th><th scope="col">匹配现学号</th></tr></thead>
+            <tbody>{diagnostics.coverage.map(field => (
+              <tr key={field.field}>
+                <th scope="row" className="font-mono text-xs">{field.field}</th>
+                <td>{field.populated}</td><td>{field.enrollment_matches}</td><td>{field.current_matches}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+        <div className="overflow-auto rounded-md border border-border">
+          <table className="data-table min-w-[460px]" aria-label="未匹配的原始账号样本">
+            <thead><tr><th scope="col">样本流水</th><th scope="col">AccNum</th><th scope="col">AccountPerCode / PerCode</th><th scope="col">CardCode</th></tr></thead>
+            <tbody>{diagnostics.samples.map(sample => (
+              <tr key={sample.transaction_id} className="font-mono text-xs">
+                <td>{sample.transaction_id}</td><td>{sample.AccNum}</td><td>{sample.AccountPerCode ?? '—'}</td><td>{sample.CardCode ?? '—'}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  )
+}
 
 export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () => void }) {
   const [open, setOpen] = useState(false)
@@ -170,6 +210,10 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
                 共 {preview.summary.total} 笔（{preview.timezone}）：可补关联 {preview.summary.fill}，归属冲突 {preview.summary.conflict}，已正确 {preview.summary.unchanged}，
                 未找到学生 {preview.summary.unmatched}，缺少可用的原始 AccNum {preview.summary.source_unverified}。
               </p>
+              {preview.unmatched_diagnostics && <UnmatchedAccountDetails
+                diagnostics={preview.unmatched_diagnostics}
+                allUnmatched={preview.summary.unmatched === preview.summary.total}
+              />}
               {preview.fill.length > 0 && <section className="space-y-2">
                 <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={linkMissing} disabled={busy} onChange={e => setLinkMissing(e.target.checked)} />补全 {preview.summary.fill} 笔缺失的学生归属</label>
                 {preview.fill.length < preview.summary.fill && <p className="text-xs text-muted-foreground">仅展示前 {preview.fill.length} 笔，勾选后补全全部 {preview.summary.fill} 笔。</p>}

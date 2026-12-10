@@ -12,12 +12,14 @@ from app import db
 from app.models import ConsumptionRecord, MatchResult, MatchStatusEnum, Student, TaskLog
 from app.services.runtime_config import get_effective_config
 from app.services.student_record_exports import export_timezone
-from app.services.ztk_consumption_sync import ZtkConsumptionSyncService, _normalize_text
+from app.services.ztk_consumption_sync import ZtkConsumptionSyncService, _normalize_text, normalize_ztk_account_number
 
 TASK_TYPE = "consumption_student_relink"
 MAX_DAYS = 31
 MAX_RECORDS = 20_000
 PREVIEW_LIMIT = 100
+UNMATCHED_SAMPLE_LIMIT = 10
+COMPARISON_FIELDS = {"AccountPerCode": ("accountpercode", "percode"), "CardCode": ("cardcode",)}
 
 
 class RelinkError(ValueError):
@@ -42,16 +44,56 @@ def _scope(data):
     return start, end, enrollment.strip()
 
 
-def _source_account(payload):
+def _source_number(payload, fields, normalize=_normalize_text):
     if not isinstance(payload, dict):
         return None
-    accounts = {
-        _normalize_text(value)
+    numbers = {
+        normalize(value)
         for key, value in payload.items()
-        if key.casefold() == "accnum" and type(value) in (str, int, float)
+        if key.casefold() in fields and type(value) in (str, int, float)
     }
-    accounts.discard("")
-    return accounts.pop() if len(accounts) == 1 else None
+    numbers.discard("")
+    return numbers.pop() if len(numbers) == 1 else None
+
+
+def _source_account(payload):
+    return _source_number(payload, ("accnum",), normalize_ztk_account_number)
+
+
+def _unmatched_diagnostics(records, accounts, targets):
+    counts_by_field = {"AccNum": Counter(accounts[record.id] for record in records if accounts[record.id])}
+    for field, aliases in COMPARISON_FIELDS.items():
+        values = (_source_number(record.source_payload, aliases) for record in records)
+        counts_by_field[field] = Counter(value for value in values if value)
+
+    coverage = []
+    for field, counts in counts_by_field.items():
+        enrollment_matches = targets if field == "AccNum" else {
+            number for (number,) in db.session.query(Student.enrollment_student_no).filter(Student.enrollment_student_no.in_(counts))
+        }
+        current_matches = {
+            number for (number,) in db.session.query(Student.student_no).filter(Student.student_no.in_(counts))
+        }
+        coverage.append({
+            "field": field, "populated": sum(counts.values()),
+            "enrollment_matches": sum(counts[number] for number in enrollment_matches),
+            "current_matches": sum(counts[number] for number in current_matches),
+        })
+    samples = {}
+    for record in records:
+        account = accounts[record.id]
+        if not account or account in targets or account in samples:
+            continue
+        samples[account] = {
+            "transaction_id": record.transaction_id, "AccNum": account,
+            **{field: _source_number(record.source_payload, aliases) for field, aliases in COMPARISON_FIELDS.items()},
+        }
+        if len(samples) == UNMATCHED_SAMPLE_LIMIT:
+            break
+    return {
+        "roster_with_enrollment_number": Student.query.filter(db.func.trim(Student.enrollment_student_no) != "").count(),
+        "coverage": coverage, "samples": list(samples.values()),
+    }
 
 
 def _snapshot(data, lock=False):
@@ -137,10 +179,13 @@ def _snapshot(data, lock=False):
                 "target_student": {"id": target.id, "name": target.name, "student_no": target.student_no},
                 "has_match": bool(matches),
             })
-    return {
+    result = {
         "summary": {key: counts[key] for key in ("total", "fill", "conflict", "unmatched", "source_unverified", "unchanged")},
         **entries, "preview_token": checksum.hexdigest(), "timezone": str(tz),
-    }, candidates
+    }
+    if not lock and counts["unmatched"]:
+        result["unmatched_diagnostics"] = _unmatched_diagnostics(records, accounts, targets)
+    return result, candidates
 
 
 def preview_relink(data):

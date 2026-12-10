@@ -118,6 +118,60 @@ def test_preview_uses_verified_enrollment_number_and_only_fills_missing_by_defau
     assert all(row.student_id is None for row in [missing_raw, ambiguous_raw, unmatched, *excluded])
 
 
+def test_historical_float_account_matches_integer_text_without_losing_leading_zeros(setup_relink):
+    client, headers, _, _, with_leading_zeros, _ = setup_relink
+    numeric_account = "1234"
+    student = Student(name="数字账号", student_no="20260802", enrollment_student_no=numeric_account)
+    db.session.add(student)
+    legacy = add_record("legacy-float", student_no="1234.0", source_payload={"AccNum": 1234.0})
+    add_record("leading-zeros", source_payload={"AccNum": "001234"})
+    add_record("fraction", source_payload={"AccNum": 1234.5})
+    add_record("text-with-dot", source_payload={"AccNum": "1234.0"})
+    add_record("ambiguous-precision", source_payload={"AccNum": float(2**53)})
+    db.session.commit()
+
+    full = preview(client, headers)
+    assert full["summary"] == {"total": 5, "fill": 2, "conflict": 0, "unmatched": 2, "source_unverified": 1, "unchanged": 0}
+    assert [(entry["account_number"], entry["target_student"]["id"]) for entry in full["fill"]] == [
+        (numeric_account, student.id), (ACCOUNT, with_leading_zeros.id),
+    ]
+    scoped = preview(client, headers, {**SCOPE, "enrollment_student_no": numeric_account})
+    assert scoped["summary"]["total"] == 1
+    with patch.object(recompute_relinked_consumption, "delay"):
+        assert apply_preview(client, headers, scoped["preview_token"], enrollment_student_no=numeric_account).status_code == 200
+    assert legacy.student_id == student.id
+    assert legacy.student_no == "1234.0"
+    assert type(legacy.source_payload["AccNum"]) is float
+
+
+def test_diagnostics_compare_vendor_fields_without_using_them_to_link(setup_relink):
+    client, headers, _, _, expected, other = setup_relink
+    account_no = "80000001"
+    other.student_no = account_no
+    first = add_record("first", source_payload={"AccNum": int(account_no), "AccountPerCode": ACCOUNT, "CardCode": "0009"})
+    second = add_record("second", source_payload={"AccNum": account_no, "PerCode": ACCOUNT})
+    third = add_record("third", source_payload={"AccNum": "80000002", "CardCode": expected.student_no})
+    db.session.commit()
+
+    result = preview(client, headers)
+    assert result["summary"]["unmatched"] == 3
+    assert result["fill"] == result["conflict"] == []
+    diagnostics = result["unmatched_diagnostics"]
+    assert diagnostics["roster_with_enrollment_number"] == 1
+    assert diagnostics["coverage"] == [
+        {"field": "AccNum", "populated": 3, "enrollment_matches": 0, "current_matches": 2},
+        {"field": "AccountPerCode", "populated": 2, "enrollment_matches": 2, "current_matches": 0},
+        {"field": "CardCode", "populated": 2, "enrollment_matches": 0, "current_matches": 1},
+    ]
+    assert diagnostics["samples"] == [
+        {"transaction_id": "first", "AccNum": account_no, "AccountPerCode": ACCOUNT, "CardCode": "0009"},
+        {"transaction_id": "third", "AccNum": "80000002", "AccountPerCode": None, "CardCode": expected.student_no},
+    ]
+    assert apply_preview(client, headers, result["preview_token"]).status_code == 400
+    assert first.student_id is None and second.student_id is None and third.student_id is None
+    assert TaskLog.query.count() == 0
+
+
 def test_rejects_stale_preview_atomically_and_requires_explicit_conflict_ids(setup_relink):
     client, headers, _, _, expected, other = setup_relink
     fill = add_record("fill")
