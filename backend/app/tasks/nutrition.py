@@ -18,10 +18,10 @@ def compute_nutrition_log(student_id: int, date_str: str):
 
 @celery.task(name="app.tasks.nutrition.recompute_relinked_consumption")
 def recompute_relinked_consumption(task_id: int):
-    """Refresh affected days and saved personal reports without pushing notifications."""
+    """Apply a queued relink, then refresh affected logs and saved personal reports."""
     from app import db
     from app.models import Report, ReportTypeEnum, TaskLog
-    from app.services.consumption_student_relink import TASK_TYPE
+    from app.services.consumption_student_relink import TASK_TYPE, write_batch_relink
     from app.services.nutrition_service import NutritionService
     from app.tasks.reports import _prepare_personal_report
 
@@ -31,7 +31,17 @@ def recompute_relinked_consumption(task_id: int):
     if task is None:
         return
     meta = dict(task.meta or {})
+    writing = bool(meta.get("batch_pending"))
     try:
+        if writing:
+            write_batch_relink(task)
+            db.session.commit()
+            writing = False
+            # A retried task resumes at the refresh phase once ownership is committed.
+            task = pending.with_for_update(skip_locked=True).first()
+            if task is None:
+                return
+            meta = dict(task.meta)
         affected_days = defaultdict(set)
         for student_id, day in meta["report_days"]:
             affected_days[student_id].add(date.fromisoformat(day))
@@ -42,17 +52,18 @@ def recompute_relinked_consumption(task_id: int):
             svc.compute_daily_log(student_id, date.fromisoformat(day), commit=False)
         days = set().union(*affected_days.values())
         affected_days = {str(student_id): days for student_id, days in affected_days.items()}
-        reports = Report.query.filter(
-            Report.report_type.in_((ReportTypeEnum.personal_weekly, ReportTypeEnum.personal_monthly)),
-            Report.target_id.in_(affected_days), Report.period_start <= max(days), Report.period_end >= min(days),
-        ).order_by(Report.period_start, Report.period_end, Report.id)
         refreshed = 0
-        for report in reports:
-            if any(report.period_start <= day <= report.period_end for day in affected_days[report.target_id]):
-                _prepare_personal_report(
-                    report, report.report_type.value, int(report.target_id), report.period_start, report.period_end, reset_push=False,
-                )
-                refreshed += 1
+        if days:
+            reports = Report.query.filter(
+                Report.report_type.in_((ReportTypeEnum.personal_weekly, ReportTypeEnum.personal_monthly)),
+                Report.target_id.in_(affected_days), Report.period_start <= max(days), Report.period_end >= min(days),
+            ).order_by(Report.period_start, Report.period_end, Report.id)
+            for report in reports:
+                if any(report.period_start <= day <= report.period_end for day in affected_days[report.target_id]):
+                    _prepare_personal_report(
+                        report, report.report_type.value, int(report.target_id), report.period_start, report.period_end, reset_push=False,
+                    )
+                    refreshed += 1
         task.meta = {**meta, "reports_refreshed": refreshed}
         task.success_count = len(meta["log_days"])
         task.status = "success"
@@ -63,7 +74,8 @@ def recompute_relinked_consumption(task_id: int):
         db.session.rollback()
         pending.update({
             "status": "failed", "error_count": 1, "finished_at": datetime.now(timezone.utc),
-            "error_message": "归属已写入，但营养或报告刷新未完成。请重试刷新。",
+            "error_message": "批量归属修正未完成，请重试。" if writing
+            else "归属已写入，但营养或报告刷新未完成。请重试刷新。",
         })
         db.session.commit()
 

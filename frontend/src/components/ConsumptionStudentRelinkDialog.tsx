@@ -26,21 +26,24 @@ type Preview = {
   conflict: Entry[]
   unmatched_diagnostics?: UnmatchedDiagnostics
   timezone: string
-  preview_token: string
 }
 type Job = {
   id: number
   date_from: string
   date_to: string
   status: 'pending' | 'success' | 'failed'
+  phase: 'relink' | 'refresh'
   filled: number
   moved: number
+  unchanged: number
+  unmatched: number
+  source_unverified: number
   logs_recomputed: number
   reports_refreshed: number
   error_message: string | null
 }
 
-const statusLabels: Record<Job['status'], string> = { pending: '刷新任务已提交', success: '刷新完成', failed: '刷新失败' }
+const statusLabels: Record<Job['status'], string> = { pending: '正在刷新', success: '刷新完成', failed: '刷新失败' }
 
 function UnmatchedAccountDetails({ diagnostics, allUnmatched }: { diagnostics: UnmatchedDiagnostics; allUnmatched: boolean }) {
   return (
@@ -80,14 +83,12 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
   const [open, setOpen] = useState(false)
   const [scope, setScope] = useState<Scope>({ date_from: '', date_to: '', enrollment_student_no: '' })
   const [preview, setPreview] = useState<Preview | null>(null)
-  const [linkMissing, setLinkMissing] = useState(true)
-  const [conflictIds, setConflictIds] = useState<number[]>([])
   const [busy, setBusy] = useState(false)
   const [jobs, setJobs] = useState<Job[]>([])
   const [jobId, setJobId] = useState<number | null>(null)
   const job = jobs.find(item => item.id === jobId)
   const pending = job?.status === 'pending'
-  const count = (linkMissing ? preview?.summary.fill ?? 0 : 0) + conflictIds.length
+  const phase = job?.phase
 
   useEffect(() => {
     if (!open) return
@@ -100,34 +101,38 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
   }, [open])
 
   useEffect(() => {
-    if (!open || !pending || jobId === null) return
+    if (!pending || jobId === null) return
     const controller = new AbortController()
+    let timer: number
     const tick = async () => {
       try {
         const { data } = await client.get<{ data: Job }>(`${api}/jobs/${jobId}`, {
           signal: controller.signal, headers: { 'X-Silent-Error': '1' },
         })
+        if (controller.signal.aborted) return
         setJobs(current => current.map(item => item.id === jobId ? data.data : item))
-      } catch { /* A later poll can recover from a transient error. */ }
+        if (phase === 'relink' && data.data.phase === 'refresh') onApplied()
+      } catch { /* A later poll can recover from a transient error. */ } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(() => void tick(), 2500)
+      }
     }
-    const timer = window.setInterval(() => void tick(), 2500)
-    return () => { controller.abort(); window.clearInterval(timer) }
-  }, [open, pending, jobId])
+    timer = window.setTimeout(() => void tick(), 2500)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [pending, jobId, phase, onApplied])
 
   const changeScope = (field: keyof Scope, value: string) => {
-    setScope(current => ({ ...current, [field]: value }))
+    setScope(current => field === 'date_from' && !current.date_to
+      ? { ...current, date_from: value, date_to: value }
+      : { ...current, [field]: value })
     setPreview(null)
-    setConflictIds([])
   }
 
   const runPreview = async () => {
     setBusy(true)
     setPreview(null)
-    setConflictIds([])
     try {
       const { data } = await client.post<{ data: Preview }>(`${api}/preview`, scope)
       setPreview(data.data)
-      setLinkMissing(true)
     } catch { /* The API interceptor reports errors. */ } finally { setBusy(false) }
   }
 
@@ -136,19 +141,15 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
     setJobId(next.id)
   }
 
-  const apply = async () => {
-    if (!preview || count === 0 || busy) return
-    if (!window.confirm(`确认更新 ${count} 条流水的学生归属？不会修改配图或人工确认状态。`)) return
+  const runBatch = async () => {
+    if (busy) return
     setBusy(true)
     try {
-      const { data } = await client.post<{ data: Job }>(`${api}/apply`, {
-        ...scope, preview_token: preview.preview_token, link_missing: linkMissing, conflict_ids: conflictIds,
-      })
+      const { data } = await client.post<{ data: Job }>(`${api}/batch`, scope)
       updateJob(data.data)
       setPreview(null)
-      setConflictIds([])
-      onApplied()
-    } catch { setPreview(null); setConflictIds([]) } finally { setBusy(false) }
+      if (data.data.phase === 'refresh') onApplied()
+    } catch { /* The API interceptor reports errors. */ } finally { setBusy(false) }
   }
 
   const retry = async () => {
@@ -160,17 +161,12 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
     } catch { /* The API interceptor reports errors. */ } finally { setBusy(false) }
   }
 
-  const table = (entries: Entry[], conflict: boolean) => (
+  const table = (entries: Entry[]) => (
     <div className="max-h-72 overflow-auto rounded-md border border-border">
       <table className="data-table min-w-[570px]">
-        <thead><tr>{conflict && <th scope="col">确认</th>}<th scope="col">流水</th><th scope="col">食堂账号</th><th scope="col">学生归属：当前 → 建议</th></tr></thead>
+        <thead><tr><th scope="col">流水</th><th scope="col">食堂账号</th><th scope="col">学生归属：当前 → 建议</th></tr></thead>
         <tbody>{entries.map(entry => (
           <tr key={entry.id}>
-            {conflict && <td><input type="checkbox" checked={conflictIds.includes(entry.id)} disabled={busy}
-              aria-label={`确认更正流水 ${entry.transaction_id}`} onChange={event => {
-                const checked = event.target.checked
-                setConflictIds(current => checked ? [...current, entry.id] : current.filter(id => id !== entry.id))
-              }} /></td>}
             <td><span className="block font-mono text-xs">{entry.transaction_id}</span><span className="text-xs text-muted-foreground">{entry.transaction_time.slice(0, 19).replace('T', ' ')}</span></td>
             <td className="font-mono text-xs">{entry.account_number}</td>
             <td><div className="flex items-center gap-2 text-sm">
@@ -195,15 +191,23 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[2px]" />
         <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[92vh] w-[calc(100%-1.5rem)] max-w-4xl -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-border bg-card text-card-foreground shadow-2xl">
           <header className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
-            <div><Dialog.Title className="font-semibold">修正历史学生归属</Dialog.Title><Dialog.Description className="mt-1 text-xs text-muted-foreground">只核对一卡通同步流水：按原始 AccNum 匹配学生入学学号，不重新配图。</Dialog.Description></div>
+            <div><Dialog.Title className="font-semibold">修正历史学生归属</Dialog.Title><Dialog.Description className="mt-1 text-xs text-muted-foreground">按一卡通原始 AccNum 匹配入学学号，批量补全和改绑所选日期的流水。</Dialog.Description></div>
             <Dialog.Close disabled={busy} className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary" aria-label="关闭"><X className="h-4 w-4" /></Dialog.Close>
           </header>
           <div className="space-y-5 p-5">
-            <form onSubmit={event => { event.preventDefault(); void runPreview() }} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
+            <form onSubmit={event => { event.preventDefault(); void runBatch() }} className="grid items-end gap-3 sm:grid-cols-3">
               <label className="text-xs">开始日期<input required type="date" disabled={busy} className={`${fieldClassName} mt-1`} value={scope.date_from} onChange={e => changeScope('date_from', e.target.value)} /></label>
               <label className="text-xs">结束日期<input required type="date" min={scope.date_from || undefined} disabled={busy} className={`${fieldClassName} mt-1`} value={scope.date_to} onChange={e => changeScope('date_to', e.target.value)} /></label>
-              <label className="text-xs">入学学号（可选）<input type="text" maxLength={64} disabled={busy} className={`${fieldClassName} mt-1`} placeholder="可先核对一名学生" value={scope.enrollment_student_no} onChange={e => changeScope('enrollment_student_no', e.target.value)} /></label>
-              <button type="submit" disabled={busy} className={primaryButtonClassName}>预览归属</button>
+              <label className="text-xs">入学学号（可选）<input type="text" maxLength={64} disabled={busy} className={`${fieldClassName} mt-1`} placeholder="留空处理所有学生" value={scope.enrollment_student_no} onChange={e => changeScope('enrollment_student_no', e.target.value)} /></label>
+              <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-3">
+                <p className="text-xs text-muted-foreground">匹配成功后保留原始流水和配图，并刷新相关营养日志与个人报告。</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busy} className={secondaryButtonClassName} onClick={e => {
+                    if (e.currentTarget.form?.reportValidity()) void runPreview()
+                  }}>预览归属</button>
+                  <button type="submit" disabled={busy} className={primaryButtonClassName}>批量修正</button>
+                </div>
+              </div>
             </form>
             {preview && <div className="space-y-4">
               <p className="text-sm leading-6 text-muted-foreground" role="status">
@@ -215,19 +219,15 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
                 allUnmatched={preview.summary.unmatched === preview.summary.total}
               />}
               {preview.fill.length > 0 && <section className="space-y-2">
-                <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={linkMissing} disabled={busy} onChange={e => setLinkMissing(e.target.checked)} />补全 {preview.summary.fill} 笔缺失的学生归属</label>
-                {preview.fill.length < preview.summary.fill && <p className="text-xs text-muted-foreground">仅展示前 {preview.fill.length} 笔，勾选后补全全部 {preview.summary.fill} 笔。</p>}
-                {table(preview.fill, false)}
+                <h3 className="text-sm font-semibold">待补关联 {preview.summary.fill} 笔</h3>
+                {preview.fill.length < preview.summary.fill && <p className="text-xs text-muted-foreground">预览显示前 {preview.fill.length} 笔。</p>}
+                {table(preview.fill)}
               </section>}
               {preview.conflict.length > 0 && <section className="space-y-2">
-                <h3 className="text-sm font-semibold">归属冲突：逐笔勾选才会改绑</h3>
-                {preview.conflict.length < preview.summary.conflict && <p className="text-xs text-muted-foreground">只可确认表中的 {preview.conflict.length} 笔，其余请缩小范围后再处理。</p>}
-                {table(preview.conflict, true)}
+                <h3 className="text-sm font-semibold">待改绑 {preview.summary.conflict} 笔</h3>
+                {preview.conflict.length < preview.summary.conflict && <p className="text-xs text-muted-foreground">预览显示前 {preview.conflict.length} 笔。</p>}
+                {table(preview.conflict)}
               </section>}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-                <p className="text-xs text-muted-foreground">保留原始流水和已有配图，写入后刷新受影响的营养日志和个人周报／月报。</p>
-                <button type="button" disabled={busy || !count} className={primaryButtonClassName} onClick={() => void apply()}>确认更新 {count} 笔</button>
-              </div>
             </div>}
             {job && <section aria-live="polite" className="space-y-2 border-t border-border pt-4 text-sm">
               <label className="flex flex-wrap items-center gap-2 font-medium">最近的归属修正
@@ -235,8 +235,12 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
                   {jobs.map(item => <option key={item.id} value={item.id}>#{item.id} · {item.date_from} 至 {item.date_to}</option>)}
                 </select>
               </label>
-              <p className="text-muted-foreground">已补关联 {job.filled}，已改绑 {job.moved}。{statusLabels[job.status]}：营养日志 {job.logs_recomputed}，个人报告 {job.reports_refreshed}。</p>
-              {job.status === 'failed' && <div className="flex flex-wrap items-center gap-3"><p className="text-destructive">{job.error_message}</p><button type="button" disabled={busy} className={secondaryButtonClassName} onClick={() => void retry()}>重试刷新</button></div>}
+              {job.phase === 'relink' && pending && <p className="text-muted-foreground">正在后台批量修正归属，可以关闭此窗口。</p>}
+              {job.phase === 'refresh' && <>
+                <p className="text-muted-foreground">已补关联 {job.filled}，已改绑 {job.moved}，已正确 {job.unchanged}，未匹配 {job.unmatched}，缺少可用 AccNum {job.source_unverified}。</p>
+                <p className="text-muted-foreground">{statusLabels[job.status]} · 营养日志 {job.logs_recomputed}，个人报告 {job.reports_refreshed}。</p>
+              </>}
+              {job.status === 'failed' && <div className="flex flex-wrap items-center gap-3"><p className="text-destructive">{job.error_message}</p><button type="button" disabled={busy} className={secondaryButtonClassName} onClick={() => void retry()}>重试任务</button></div>}
             </section>}
           </div>
         </Dialog.Content>

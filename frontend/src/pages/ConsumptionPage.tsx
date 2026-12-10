@@ -484,6 +484,10 @@ export default function ConsumptionPage() {
     fetchRecords(recordFilters, recordsPage)
   }, [fetchRecords, recordFilters, recordsPage])
 
+  const refreshRelinkedRecords = useCallback(() => {
+    void fetchRecords(recordFilters, recordsPage)
+  }, [fetchRecords, recordFilters, recordsPage])
+
   const loadBatches = useCallback(async (query = batchListQuery) => {
     setBatchesLoading(true)
     try {
@@ -713,7 +717,7 @@ export default function ConsumptionPage() {
         </div>
 
         <div ref={importPopoverRef} className="relative flex w-full flex-wrap items-center gap-2 self-start sm:w-auto sm:justify-end">
-          {isAdmin && <ConsumptionStudentRelinkDialog onApplied={() => void fetchRecords(recordFilters, recordsPage)} />}
+          {isAdmin && <ConsumptionStudentRelinkDialog onApplied={refreshRelinkedRecords} />}
           <button
             onClick={toggleImportPopover}
             aria-expanded={importPopoverOpen}

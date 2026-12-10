@@ -75,11 +75,87 @@ def apply_preview(client, headers, token, **changes):
 def test_admin_access_and_date_limit(setup_relink):
     client, headers, _, teacher, _, _ = setup_relink
     teacher_headers = {"Authorization": f"Bearer {generate_token(teacher.id, teacher.role.value)}"}
-    for method, route in (("POST", "preview"), ("POST", "apply"), ("GET", "jobs"), ("GET", "jobs/1"), ("POST", "jobs/1/retry")):
+    for method, route in (("POST", "preview"), ("POST", "apply"), ("POST", "batch"), ("GET", "jobs"), ("GET", "jobs/1"), ("POST", "jobs/1/retry")):
         assert client.open(f"{PREFIX}/{route}", method=method, headers=teacher_headers).status_code == 403
         assert client.open(f"{PREFIX}/{route}", method=method).status_code == 401
     response = client.post(f"{PREFIX}/preview", headers=headers, json={**SCOPE, "date_to": "2026-10-03"})
     assert response.status_code == 400
+    assert client.post(f"{PREFIX}/batch", headers=headers, json={**SCOPE, "date_to": "2026-09-01"}).status_code == 400
+
+
+def test_batch_corrects_all_verified_records_without_preview_or_per_record_selection(setup_relink):
+    client, headers, admin, _, expected, other = setup_relink
+    count = 20_001
+    db.session.execute(db.insert(ConsumptionRecord), [
+        {"transaction_id": f"conflict-{n}", "source_system": "ztk_plus", "student_no": "原始账号",
+         "student_id": other.id, "source_payload": {"AccNum": ACCOUNT}, "amount": 10,
+         "transaction_time": datetime(2026, 9, 2, 0, tzinfo=SHANGHAI)}
+        for n in range(count)
+    ])
+    first = ConsumptionRecord.query.filter_by(transaction_id="conflict-0").one()
+    image = CapturedImage(capture_date=DAY, channel_id="A", captured_at=first.transaction_time, image_path="/images/batch-fixture.jpg")
+    db.session.add(image)
+    db.session.flush()
+    match = MatchResult(consumption_record_id=first.id, image_id=image.id, student_id=other.id, match_date=DAY,
+                        status=MatchStatusEnum.confirmed, is_manual=True, confirmed_by=admin.id)
+    db.session.add(match)
+    fill = add_record("fill")
+    untouched = [
+        add_record("missing", student_id=other.id, source_payload={"CardCode": ACCOUNT}),
+        add_record("unmatched", student_id=other.id, source_payload={"AccNum": "444"}),
+        add_record("ambiguous", student_id=other.id, source_payload={"AccNum": ACCOUNT, "accnum": "888"}),
+        add_record("next-day", student_id=other.id, transaction_time=datetime(2026, 9, 3, 0, tzinfo=SHANGHAI)),
+        add_record("upload", student_id=other.id, source_system=None),
+    ]
+    db.session.commit()
+
+    with patch.object(recompute_relinked_consumption, "delay") as dispatch:
+        response = client.post(f"{PREFIX}/batch", headers=headers, json={**SCOPE, "date_from": "2026-07-01"})
+    assert response.status_code == 200
+    job = response.json["data"]
+    assert job["status"] == "pending" and job["phase"] == "relink"
+    dispatch.assert_called_once_with(job["id"])
+    assert fill.student_id is None
+    recompute_relinked_consumption.run(job["id"])
+    recompute_relinked_consumption.run(job["id"])
+
+    state = client.get(f"{PREFIX}/jobs/{job['id']}", headers=headers).json["data"]
+    assert (state["status"], state["filled"], state["moved"], state["unmatched"], state["source_unverified"]) == ("success", 1, count, 1, 2)
+    assert fill.student_id == expected.id
+    assert (match.student_id, match.image_id, match.status, match.is_manual, match.confirmed_by) == (
+        expected.id, image.id, MatchStatusEnum.confirmed, True, admin.id,
+    )
+    assert ConsumptionRecord.query.filter_by(student_id=expected.id, student_no="原始账号").count() == count
+    assert all(row.student_id == other.id for row in untouched)
+    task = db.session.get(TaskLog, job["id"])
+    assert task.meta["operator_id"] == admin.id
+    assert len(task.meta["approved_conflicts"]) == count
+
+
+def test_batch_retry_resumes_refresh_after_committed_relink(setup_relink):
+    client, headers, _, _, expected, other = setup_relink
+    record = add_record("conflict", student_id=other.id)
+    report = Report(report_type=ReportTypeEnum.personal_weekly, target_id=str(expected.id), period_start=DAY, period_end=DAY)
+    db.session.add(report)
+    db.session.commit()
+    with patch.object(recompute_relinked_consumption, "delay", side_effect=RuntimeError("broker offline")):
+        job = client.post(f"{PREFIX}/batch", headers=headers, json=SCOPE).json["data"]
+    assert job["phase"] == "relink" and job["status"] == "failed"
+    assert record.student_id == other.id
+    retry_url = f"{PREFIX}/jobs/{job['id']}/retry"
+    with patch.object(recompute_relinked_consumption, "delay"):
+        assert client.post(retry_url, headers=headers).status_code == 200
+    with patch("app.tasks.reports._prepare_personal_report", side_effect=RuntimeError("report failed")):
+        recompute_relinked_consumption.run(job["id"])
+    state = client.get(f"{PREFIX}/jobs/{job['id']}", headers=headers).json["data"]
+    assert record.student_id == expected.id
+    assert state["phase"] == "refresh" and state["status"] == "failed" and state["moved"] == 1
+    with patch.object(recompute_relinked_consumption, "delay"):
+        assert client.post(retry_url, headers=headers).status_code == 200
+    with patch("app.services.consumption_student_relink.write_batch_relink") as write:
+        recompute_relinked_consumption.run(job["id"])
+        write.assert_not_called()
+    assert db.session.get(TaskLog, job["id"]).status == "success"
 
 
 def test_preview_uses_verified_enrollment_number_and_only_fills_missing_by_default(setup_relink):

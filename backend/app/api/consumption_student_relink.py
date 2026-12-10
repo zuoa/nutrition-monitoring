@@ -6,7 +6,7 @@ from flask import Blueprint, current_app, request
 
 from app import db
 from app.models import TaskLog
-from app.services.consumption_student_relink import TASK_TYPE, RelinkError, apply_relink, preview_relink, relink_job_payload
+from app.services.consumption_student_relink import TASK_TYPE, RelinkError, apply_relink, preview_relink, queue_batch_relink, relink_job_payload
 from app.utils.jwt_utils import api_error, api_ok, role_required
 
 bp = Blueprint("consumption_student_relink", __name__)
@@ -26,11 +26,11 @@ def _enqueue(task):
         recompute_relinked_consumption.delay(task_id)
     except Exception:
         current_app.logger.exception("Could not enqueue relink refresh %s", task_id)
-        # Ownership and the task were committed together. Keep a retryable
-        # record if the broker was unavailable rather than hiding the failure.
+        # Keep a retryable task if the broker is unavailable.
         TaskLog.query.filter_by(id=task_id, task_type=TASK_TYPE, status="pending").update({
             "status": "failed", "error_count": 1, "finished_at": datetime.now(timezone.utc),
-            "error_message": "归属已写入，但无法启动营养及报告刷新。请重试刷新。",
+            "error_message": "无法启动批量归属修正，请重试。" if (task.meta or {}).get("batch_pending")
+            else "归属已写入，但无法启动营养及报告刷新。请重试刷新。",
         })
         db.session.commit()
     db.session.refresh(task)
@@ -47,6 +47,12 @@ def preview():
 @role_required("admin")
 def apply():
     return _enqueue(apply_relink(request.get_json(silent=True), request.current_user.id))
+
+
+@bp.post("/batch")
+@role_required("admin")
+def batch():
+    return _enqueue(queue_batch_relink(request.get_json(silent=True), request.current_user.id))
 
 
 @bp.get("/jobs")
@@ -70,7 +76,7 @@ def retry(task_id):
     if not task:
         return api_error("找不到归属修正任务", 404)
     if task.status != "failed":
-        return api_error("只有刷新失败的任务可以重试", 409)
+        return api_error("只有失败的任务可以重试", 409)
     task.status = "pending"
     task.error_message = None
     task.error_count = 0
