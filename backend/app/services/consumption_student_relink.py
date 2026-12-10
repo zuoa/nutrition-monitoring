@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
+from itertools import islice
 
 from flask import current_app
 
@@ -41,6 +42,18 @@ def _scope(data):
     return start, end, enrollment.strip()
 
 
+def _source_account(payload):
+    if not isinstance(payload, dict):
+        return None
+    accounts = {
+        _normalize_text(value)
+        for key, value in payload.items()
+        if key.casefold() == "accnum" and type(value) in (str, int, float)
+    }
+    accounts.discard("")
+    return accounts.pop() if len(accounts) == 1 else None
+
+
 def _snapshot(data, lock=False):
     start, end, enrollment = _scope(data)
     tz = export_timezone(get_effective_config(current_app.config))
@@ -50,12 +63,22 @@ def _snapshot(data, lock=False):
         ConsumptionRecord.transaction_time < datetime.combine(end + timedelta(days=1), time.min, tz),
     )
     if enrollment:
-        records_query = records_query.filter(ConsumptionRecord.student_no == enrollment)
+        # Older syncs used student_no for a card, PerCode, or the student's then-current number.
+        # Stream the source evidence first so applying a student-scoped preview locks only their rows.
+        source_rows = records_query.with_entities(ConsumptionRecord.id, ConsumptionRecord.source_payload).yield_per(500)
+        matching_ids = list(islice(
+            (record_id for record_id, payload in source_rows if _source_account(payload) == enrollment), MAX_RECORDS + 1,
+        ))
+        records_query = records_query.filter(ConsumptionRecord.id.in_(matching_ids))
     if lock:
         records_query = records_query.populate_existing().with_for_update()
     records = records_query.order_by(ConsumptionRecord.id).limit(MAX_RECORDS + 1).all()
     if len(records) > MAX_RECORDS:
         raise RelinkError(f"该范围流水超过 {MAX_RECORDS:,} 条，请缩短日期或指定入学学号")
+
+    accounts = {record.id: _source_account(record.source_payload) for record in records}
+    if enrollment:
+        records = [record for record in records if accounts[record.id] == enrollment]
 
     by_record = defaultdict(list)
     matches_query = MatchResult.query.filter(MatchResult.consumption_record_id.in_([row.id for row in records]))
@@ -64,13 +87,7 @@ def _snapshot(data, lock=False):
     for match in matches_query.order_by(MatchResult.id):
         by_record[match.consumption_record_id].append(match)
 
-    # Match only on the retained vendor account, never on the card or name.
-    accounts = {}
-    for record in records:
-        payload = record.source_payload
-        number = _normalize_text(payload.get("AccNum")) if isinstance(payload, dict) else ""
-        accounts[record.id] = number if number and number == record.student_no else None
-    numbers = {number for number in accounts.values() if number}
+    numbers = {accounts[record.id] for record in records if accounts[record.id]}
     targets_query = Student.query.filter(Student.enrollment_student_no.in_(numbers))
     if lock:
         targets_query = targets_query.populate_existing().with_for_update(read=True)

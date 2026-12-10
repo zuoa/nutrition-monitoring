@@ -84,12 +84,12 @@ def test_admin_access_and_date_limit(setup_relink):
 
 def test_preview_uses_verified_enrollment_number_and_only_fills_missing_by_default(setup_relink):
     client, headers, _, _, expected, other = setup_relink
-    fill = add_record("fill", transaction_time=datetime(2026, 9, 2, 0, tzinfo=SHANGHAI))
-    conflict = add_record("conflict", student_id=other.id)
+    fill = add_record("fill", student_no="00987", transaction_time=datetime(2026, 9, 2, 0, tzinfo=SHANGHAI))
+    conflict = add_record("conflict", student_id=other.id, student_no=None, source_payload={"ACCNUM": ACCOUNT})
     unchanged = add_record("unchanged", student_id=expected.id)
-    missing_raw = add_record("missing-data", source_payload={})
-    mismatch = add_record("mismatched-payload", source_payload={"AccNum": "9876"})
-    unmatched = add_record("unmatched", student_no="444", source_payload={"AccNum": "444", "CardCode": ACCOUNT})
+    missing_raw = add_record("missing-data", source_payload={"CardCode": ACCOUNT})
+    ambiguous_raw = add_record("ambiguous-data", source_payload={"AccNum": ACCOUNT, "accnum": "9876"})
+    unmatched = add_record("unmatched", source_payload={"AccNum": "444", "CardCode": ACCOUNT})
     excluded = [
         add_record("upload", source_system=None),
         add_record("previous-day", transaction_time=datetime(2026, 9, 1, 23, 59, 59, tzinfo=SHANGHAI)),
@@ -101,19 +101,21 @@ def test_preview_uses_verified_enrollment_number_and_only_fills_missing_by_defau
     assert result["summary"] == {"total": 6, "fill": 1, "conflict": 1, "unchanged": 1, "unmatched": 1, "source_unverified": 2}
     assert result["fill"][0]["target_student"]["id"] == expected.id
     assert result["conflict"][0]["previous_students"] == [{"id": other.id, "name": other.name, "student_no": other.student_no}]
-    assert preview(client, headers, {**SCOPE, "enrollment_student_no": ACCOUNT})["summary"]["total"] == 5
+    scoped = preview(client, headers, {**SCOPE, "enrollment_student_no": ACCOUNT})
+    assert scoped["summary"] == {"total": 3, "fill": 1, "conflict": 1, "unchanged": 1, "unmatched": 0, "source_unverified": 0}
     assert fill.student_id is None and conflict.student_id == other.id
     assert TaskLog.query.count() == 0
 
     with patch.object(recompute_relinked_consumption, "delay") as dispatch:
-        response = apply_preview(client, headers, result["preview_token"])
+        response = apply_preview(client, headers, scoped["preview_token"], enrollment_student_no=ACCOUNT)
         assert response.status_code == 200
         job = response.json["data"]
         dispatch.assert_called_once_with(job["id"])
     assert job["status"] == "pending" and job["filled"] == 1 and job["moved"] == 0
     assert fill.student_id == expected.id and fill.student_name == expected.name
+    assert fill.student_no == "00987" and fill.source_payload["AccNum"].strip() == ACCOUNT
     assert unchanged.student_id == expected.id and conflict.student_id == other.id
-    assert all(row.student_id is None for row in [missing_raw, mismatch, unmatched, *excluded])
+    assert all(row.student_id is None for row in [missing_raw, ambiguous_raw, unmatched, *excluded])
 
 
 def test_rejects_stale_preview_atomically_and_requires_explicit_conflict_ids(setup_relink):
@@ -134,7 +136,7 @@ def test_rejects_stale_preview_atomically_and_requires_explicit_conflict_ids(set
 
 def test_conflict_preserves_photo_and_refreshes_affected_logs_and_reports(setup_relink):
     client, headers, admin, _, expected, other = setup_relink
-    conflict = add_record("conflict", student_id=other.id, student_name=other.name)
+    conflict = add_record("conflict", student_id=other.id, student_name=other.name, student_no="旧现学号")
     fill = add_record("ignored-fill")
     db.session.refresh(conflict)
     original_payload = conflict.source_payload.copy()
@@ -166,6 +168,7 @@ def test_conflict_preserves_photo_and_refreshes_affected_logs_and_reports(setup_
     assert fill.student_id is None
     assert conflict.student_id == match.student_id == expected.id
     assert conflict.student_name == expected.name and conflict.source_payload == original_payload
+    assert conflict.student_no == "旧现学号"
     assert conflict.amount == 10 and conflict.transaction_time == timestamp
     assert (match.image_id, match.status, match.is_manual, match.confirmed_by, match.confirmed_at) == (
         image.id, MatchStatusEnum.confirmed, True, admin.id, timestamp,

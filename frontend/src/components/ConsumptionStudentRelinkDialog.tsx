@@ -168,7 +168,7 @@ export function ConsumptionStudentRelinkDialog({ onApplied }: { onApplied: () =>
             {preview && <div className="space-y-4">
               <p className="text-sm leading-6 text-muted-foreground" role="status">
                 共 {preview.summary.total} 笔（{preview.timezone}）：可补关联 {preview.summary.fill}，归属冲突 {preview.summary.conflict}，已正确 {preview.summary.unchanged}，
-                未找到学生 {preview.summary.unmatched}，原始账号无法核验 {preview.summary.source_unverified}。后两类不会写入。
+                未找到学生 {preview.summary.unmatched}，缺少可用的原始 AccNum {preview.summary.source_unverified}。
               </p>
               {preview.fill.length > 0 && <section className="space-y-2">
                 <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={linkMissing} disabled={busy} onChange={e => setLinkMissing(e.target.checked)} />补全 {preview.summary.fill} 笔缺失的学生归属</label>
